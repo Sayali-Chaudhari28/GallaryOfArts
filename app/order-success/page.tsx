@@ -11,6 +11,7 @@ type SavedOrder = {
   items: { name: string; quantity: number; price: number }[];
   total: number;
   status: string;
+  paymentStatus?: string;
 };
 
 export default async function OrderSuccess({
@@ -51,6 +52,7 @@ export default async function OrderSuccess({
             </ul>
             <p className="mt-5 border-t border-gallery-border pt-4 text-lg font-semibold text-ink">Total: {formatPrice(order.total)}</p>
             <p className="mt-2 text-sm text-gray-500">Status: {order.status}</p>
+            <p className="mt-1 text-sm text-gray-500">Payment: {order.paymentStatus || "Not recorded"}</p>
           </>
         ) : (
           <>

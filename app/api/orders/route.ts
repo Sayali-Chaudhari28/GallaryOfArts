@@ -6,6 +6,7 @@ import { getSession } from "@/lib/auth";
 import { getShippingAmount } from "@/lib/shipping";
 import type { ShippingSettings } from "@/lib/shipping";
 import { getShippingSettings } from "@/lib/shipping-settings";
+import { createRazorpayOrder, getRazorpayKeyId } from "@/lib/razorpay";
 import type { CheckoutDetails } from "@/types";
 
 export const runtime = "nodejs";
@@ -15,6 +16,7 @@ type OrderItem = { productId: string; name: string; quantity: number; price: num
 type OrderDocument = {
   _id: ObjectId; userId: string; customer: CheckoutDetails; items: OrderItem[];
   subtotal: number; shipping: number; total: number; status: string; createdAt: Date; updatedAt: Date;
+  paymentMethod: "upi"; paymentStatus: "pending" | "paid"; razorpayOrderId?: string; razorpayPaymentId?: string;
 };
 
 class OrderError extends Error {
@@ -64,7 +66,41 @@ function makeOrder(id: ObjectId, userId: string, customer: CheckoutDetails, item
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const shipping = getShippingAmount(subtotal, shippingSettings);
   const now = new Date();
-  return { _id: id, userId, customer, items, subtotal, shipping, total: subtotal + shipping, status: "pending", createdAt: now, updatedAt: now };
+  return {
+    _id: id, userId, customer, items, subtotal, shipping, total: subtotal + shipping,
+    status: "pending", paymentMethod: "upi", paymentStatus: "pending", createdAt: now, updatedAt: now,
+  };
+}
+
+async function paymentResponse(db: Db, id: ObjectId, userId: string) {
+  const orders = db.collection<OrderDocument>("orders");
+  const order = await orders.findOne({ _id: id, userId });
+  if (!order) throw new Error("The saved order could not be loaded.");
+  if (order.paymentStatus === "paid") {
+    return NextResponse.json({ ok: true, id: id.toString(), paid: true });
+  }
+  const keyId = getRazorpayKeyId();
+  let razorpayOrderId = order.razorpayOrderId;
+  if (!razorpayOrderId) {
+    const amount = Math.round(order.total * 100);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("The order total is invalid for UPI payment.");
+    const gatewayOrder = await createRazorpayOrder(amount, id.toString());
+    if (gatewayOrder.amount !== amount || gatewayOrder.currency !== "INR") {
+      throw new Error("Razorpay returned an order with an unexpected amount or currency.");
+    }
+    await orders.updateOne(
+      { _id: id, userId, paymentStatus: "pending", razorpayOrderId: { $exists: false } },
+      { $set: { razorpayOrderId: gatewayOrder.id, updatedAt: new Date() } },
+    );
+    const savedOrder = await orders.findOne({ _id: id, userId });
+    if (!savedOrder?.razorpayOrderId) throw new Error("The payment order could not be saved.");
+    razorpayOrderId = savedOrder.razorpayOrderId;
+  }
+  return NextResponse.json({
+    ok: true,
+    id: id.toString(),
+    payment: { keyId, orderId: razorpayOrderId, amount: Math.round(order.total * 100), currency: "INR" },
+  });
 }
 
 async function createWithCompensation(db: Db, id: ObjectId, userId: string, customer: CheckoutDetails, quantities: Map<string, number>, shippingSettings: ShippingSettings) {
@@ -128,6 +164,7 @@ export async function POST(request: Request) {
   try {
     const session = await getSession();
     if (!session) return NextResponse.json({ ok: false, message: "Please sign in before placing your order." }, { status: 401 });
+    getRazorpayKeyId();
 
     const body: unknown = await request.json();
     if (!isRecord(body) || !isRecord(body.customer) || !Array.isArray(body.items)) {
@@ -163,17 +200,16 @@ export async function POST(request: Request) {
     const db = await getDb();
     const orders = db.collection<OrderDocument>("orders");
     const previous = await orders.findOne({ _id: id, userId: session.userId });
-    if (previous) return NextResponse.json({ ok: true, id: previous._id.toString(), duplicate: true });
+    if (previous) return paymentResponse(db, previous._id, session.userId);
 
     const shippingSettings = await getShippingSettings();
 
     const mongoSession = (await getMongoClient()).startSession();
     let transactionsNotSupported = false;
-    let duplicateOrder = false;
     try {
       await mongoSession.withTransaction(async () => {
         const prior = await orders.findOne({ _id: id, userId: session.userId }, { session: mongoSession });
-        if (prior) { duplicateOrder = true; return; }
+        if (prior) return;
 
         const productsCollection = db.collection<ProductDocument>("products");
         const ids = [...quantities.keys()].map((key) => new ObjectId(key));
@@ -195,7 +231,7 @@ export async function POST(request: Request) {
       if (transactionsUnsupported(error)) transactionsNotSupported = true;
       else if (isDuplicateKey(error)) {
         const duplicate = await orders.findOne({ _id: id, userId: session.userId });
-        if (duplicate) return NextResponse.json({ ok: true, id: duplicate._id.toString(), duplicate: true });
+        if (duplicate) return paymentResponse(db, duplicate._id, session.userId);
         throw error;
       } else throw error;
     } finally {
@@ -205,9 +241,9 @@ export async function POST(request: Request) {
     if (transactionsNotSupported) {
       console.warn("MongoDB transactions are unavailable; using atomic stock updates with compensating rollback.");
       const result = await createWithCompensation(db, id, session.userId, customer, quantities, shippingSettings);
-      return NextResponse.json({ ok: true, id: result.id.toString(), duplicate: result.duplicate }, { status: result.duplicate ? 200 : 201 });
+      return paymentResponse(db, new ObjectId(result.id), session.userId);
     }
-    return NextResponse.json({ ok: true, id: id.toString(), duplicate: duplicateOrder }, { status: duplicateOrder ? 200 : 201 });
+    return paymentResponse(db, id, session.userId);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ ok: false, message: error.message }, { status: error.status });
     console.error("Create shop order failed:", error);

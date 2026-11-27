@@ -53,5 +53,27 @@ export async function submitOrder(payload: {
     const data = await response.json().catch(() => null) as { error?: string; message?: string } | null;
     throw new Error(data?.message || data?.error || "Could not prepare order. Please try again.");
   }
-  return response.json() as Promise<{ ok: boolean; id: string }>;
+  return response.json() as Promise<{
+    ok: boolean;
+    id: string;
+    paid?: boolean;
+    payment?: { keyId: string; orderId: string; amount: number; currency: string };
+  }>;
+}
+
+export async function verifyUpiPayment(payload: {
+  orderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}) {
+  const response = await fetch("/api/payments/razorpay/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null) as { ok?: boolean; message?: string } | null;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.message || "We could not verify your payment. Please contact the shop before retrying.");
+  }
+  return data;
 }

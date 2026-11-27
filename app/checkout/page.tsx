@@ -1,14 +1,54 @@
 
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import Script from "next/script";
 import { useCart } from "@/context/CartProvider";
 import { formatPrice } from "@/lib/format";
-import { submitOrder } from "@/lib/api";
+import { submitOrder, verifyUpiPayment } from "@/lib/api";
 import type { CheckoutDetails } from "@/types";
 import { ScrollReveal } from "@/components/motion/Reveal";
+
+type RazorpaySuccess = {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+};
+
+type RazorpayOptions = {
+  key: string;
+  order_id: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  config: {
+    display: {
+      blocks: {
+        upi: {
+          name: string;
+          instruments: { method: "upi" }[];
+        };
+      };
+      sequence: string[];
+      preferences: { show_default_blocks: boolean };
+    };
+  };
+  handler: (response: RazorpaySuccess) => void;
+  modal: { ondismiss: () => void };
+  prefill: { name: string; email: string; contact: string };
+};
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: RazorpayOptions) => {
+      open: () => void;
+      on: (event: "payment.failed", handler: (response: { error?: { description?: string } }) => void) => void;
+    };
+  }
+}
 
 const initialDetails: CheckoutDetails = {
   name: "",
@@ -29,7 +69,35 @@ export default function CheckoutPage() {
     useState<CheckoutDetails>(initialDetails);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [paymentScriptReady, setPaymentScriptReady] = useState(false);
+  const [paymentScriptFailed, setPaymentScriptFailed] = useState(false);
   const idempotencyKey = useRef<string | null>(null);
+  const paymentVerificationStarted = useRef(false);
+
+  useEffect(() => {
+    if (paymentScriptReady || paymentScriptFailed) return;
+    if (window.Razorpay) {
+      setPaymentScriptReady(true);
+      return;
+    }
+
+    const timeout = window.setTimeout(() => {
+      if (!window.Razorpay) {
+        setPaymentScriptFailed(true);
+        setError("Razorpay checkout did not load. Check your connection or browser blockers, then refresh this page.");
+      }
+    }, 15000);
+    return () => window.clearTimeout(timeout);
+  }, [paymentScriptFailed, paymentScriptReady]);
+
+  function clearCheckoutKey() {
+    idempotencyKey.current = null;
+    try {
+      sessionStorage.removeItem(CHECKOUT_KEY_STORAGE);
+    } catch {
+      // The completed order remains idempotent if browser storage is unavailable.
+    }
+  }
 
   function updateField(
     field: keyof CheckoutDetails,
@@ -95,21 +163,73 @@ export default function CheckoutPage() {
         throw new Error("We could not create your order.");
       }
 
-      try {
-        sessionStorage.removeItem(CHECKOUT_KEY_STORAGE);
-      } catch {
-        // A completed order remains idempotent if the key cannot be cleared.
+      if (result.paid) {
+        clearCheckoutKey();
+        clear();
+        router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
+        return;
       }
-      clear();
+      if (!result.payment) throw new Error("The UPI payment session could not be prepared. Please try again.");
+      if (!window.Razorpay) throw new Error("The secure UPI checkout has not loaded. Refresh the page and try again.");
 
-      router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
+      paymentVerificationStarted.current = false;
+      const checkout = new window.Razorpay({
+        key: result.payment.keyId,
+        order_id: result.payment.orderId,
+        amount: result.payment.amount,
+        currency: result.payment.currency,
+        name: "Gallery of Arts",
+        description: "Payment for your order",
+        config: {
+          display: {
+            blocks: {
+              upi: {
+                name: "Pay via UPI",
+                instruments: [{ method: "upi" }],
+              },
+            },
+            sequence: ["block.upi"],
+            preferences: { show_default_blocks: false },
+          },
+        },
+        prefill: { name: customer.name, email: customer.email, contact: customer.phone },
+        handler: async (payment) => {
+          paymentVerificationStarted.current = true;
+          try {
+            await verifyUpiPayment({
+              orderId: result.id,
+              razorpayPaymentId: payment.razorpay_payment_id,
+              razorpaySignature: payment.razorpay_signature,
+            });
+            clearCheckoutKey();
+            clear();
+            router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
+          } catch (verificationError) {
+            setError(verificationError instanceof Error ? verificationError.message : "We could not verify your payment.");
+          } finally {
+            setLoading(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            if (!paymentVerificationStarted.current) {
+              setError("Payment was cancelled. Your order is still awaiting payment; you can safely try again.");
+              setLoading(false);
+            }
+          },
+        },
+      });
+      checkout.on("payment.failed", (failure) => {
+        setError(failure.error?.description || "UPI payment failed. Please try again.");
+        setLoading(false);
+      });
+      checkout.open();
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : "Something went wrong. Please try again."
       );
-    } finally {
       setLoading(false);
     }
   }
@@ -139,6 +259,19 @@ export default function CheckoutPage() {
 
   return (
     <main className="min-h-screen bg-gallery-paper text-ink">
+      <Script
+        src="https://checkout.razorpay.com/v1/checkout.js"
+        strategy="afterInteractive"
+        onLoad={() => {
+          setPaymentScriptReady(true);
+          setPaymentScriptFailed(false);
+          setError("");
+        }}
+        onError={() => {
+          setPaymentScriptFailed(true);
+          setError("Razorpay checkout could not load. Check your connection or browser blockers, then refresh this page.");
+        }}
+      />
       <section className="page-container section-space">
         <ScrollReveal>
         <p className="editorial-eyebrow">
@@ -225,6 +358,13 @@ export default function CheckoutPage() {
                 </label>
               </div>
             </section>
+            <section className="rounded-card border border-gallery-border bg-white p-6 shadow-card md:p-8">
+              <h2 className="font-display text-2xl font-medium text-ink">Payment Method</h2>
+              <div className="mt-5 rounded-xl border border-primary/30 bg-soft-cream p-4">
+                <p className="font-medium text-ink">UPI via Razorpay</p>
+                <p className="mt-1 text-sm text-muted">Pay securely using a UPI app or other UPI options available at checkout.</p>
+              </div>
+            </section>
           </div>
 
           <aside className="h-fit rounded-card border border-gallery-border bg-white p-6 shadow-card md:p-8">
@@ -285,14 +425,14 @@ export default function CheckoutPage() {
 
             <button
               type="submit"
-              disabled={loading || productsLoading || !!productsError || lines.length !== items.length || shippingSettingsLoading || !!shippingLoadError || shipping === null}
+              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingSettingsLoading || !!shippingLoadError || shipping === null}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Placing Order..." : "Place Order"}
+              {loading ? "Opening secure checkout..." : paymentScriptReady ? "Pay securely with UPI" : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">
-              This places your order request; payment is not collected on this page.
+              Your order is confirmed only after the payment is verified by Razorpay.
             </p>
           </aside>
         </form>
