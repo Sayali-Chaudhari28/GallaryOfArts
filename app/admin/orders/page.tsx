@@ -31,6 +31,8 @@ type ShopOrderDocument = {
   shipping?: number;
   total?: number;
   status?: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
   createdAt?: Date | string;
 };
 
@@ -65,6 +67,8 @@ export default async function AdminOrdersPage() {
         })),
         total: typeof order.total === "number" ? order.total : 0,
         status: order.status || "pending",
+        paymentStatus: order.paymentStatus,
+        paymentMethod: order.paymentMethod,
         createdAt: order.createdAt ? new Date(order.createdAt).toISOString() : null,
       })),
       ...customDocuments.map((order): UnifiedOrder => ({
@@ -90,7 +94,10 @@ export default async function AdminOrdersPage() {
     ordersError = "Orders could not be loaded. Check the database connection and try again.";
   }
 
-  const pending = orders.filter((order) => order.status === "pending").length;
+  const pending = orders.filter((order) =>
+    order.status === "pending" &&
+    !(order.type === "store" && ["pending", "expired", "refund_pending", "refunded"].includes(order.paymentStatus || ""))
+  ).length;
   const inProgress = orders.filter((order) => order.status === "in-progress" || order.status === "processing").length;
   const completed = orders.filter((order) => order.status === "completed" || order.status === "delivered").length;
 
@@ -113,7 +120,7 @@ export default async function AdminOrdersPage() {
 
         <section className="mb-8 grid gap-4 sm:grid-cols-3">
           {[
-            { label: "New orders", count: pending, color: "text-amber-700" },
+            { label: "New confirmed orders", count: pending, color: "text-amber-700" },
             { label: "In progress", count: inProgress, color: "text-blue-700" },
             { label: "Completed", count: completed, color: "text-green-700" },
           ].map((item) => (

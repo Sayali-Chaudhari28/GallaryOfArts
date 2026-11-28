@@ -3,8 +3,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 export const MAX_CLOUDINARY_IMAGE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_FORMATS = "jpg,png,webp";
-const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_FORMATS = "jpg,png,webp,gif,heic,heif";
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"]);
 
 export class CloudinaryUploadError extends Error {
   constructor(message: string, readonly status: number) {
@@ -28,6 +28,15 @@ function imageBytesMatchType(bytes: Uint8Array, type: string) {
   if (type === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8;
   if (type === "image/png") return [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => bytes[index] === byte);
   if (type === "image/webp") return String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+  if (type === "image/gif") {
+    const signature = String.fromCharCode(...bytes.slice(0, 6));
+    return signature === "GIF87a" || signature === "GIF89a";
+  }
+  if (type === "image/heic" || type === "image/heif") {
+    if (String.fromCharCode(...bytes.slice(4, 8)) !== "ftyp") return false;
+    const brands = String.fromCharCode(...bytes.slice(8, Math.min(bytes.length, 64)));
+    return /\b(?:heic|heix|hevc|hevx|mif1|msf1)\b/.test(brands);
+  }
   return false;
 }
 
@@ -37,7 +46,7 @@ export async function uploadImageToCloudinary(file: File, folder: string) {
   }
   if (file.size === 0) throw new CloudinaryUploadError("Choose a non-empty image file.", 400);
   if (file.size > MAX_CLOUDINARY_IMAGE_BYTES) throw new CloudinaryUploadError("Choose an image between 1 byte and 5 MB.", 413);
-  if (!ALLOWED_TYPES.has(file.type)) throw new CloudinaryUploadError("Use a JPG, PNG, or WebP image.", 415);
+  if (!ALLOWED_TYPES.has(file.type)) throw new CloudinaryUploadError("Use a JPG, PNG, WebP, GIF, or HEIC/HEIF image.", 415);
 
   const fileBuffer = await file.arrayBuffer();
   const fileBytes = new Uint8Array(fileBuffer);
@@ -89,7 +98,9 @@ export async function uploadImageToCloudinary(file: File, folder: string) {
     throw new CloudinaryUploadError("Cloudinary image upload failed. Please retry.", 502);
   }
 
-  return secureUrl;
+  return file.type === "image/heic" || file.type === "image/heif"
+    ? secureUrl.replace("/image/upload/", "/image/upload/f_auto/")
+    : secureUrl;
 }
 
 export function logImageUploadError(label: string, error: unknown) {

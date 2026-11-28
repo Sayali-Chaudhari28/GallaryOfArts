@@ -60,7 +60,7 @@ const subCategories = [
 ];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_PRODUCT_IMAGES = 10;
-const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"]);
 
 function makeSlug(value: string) {
   return value
@@ -193,7 +193,7 @@ export default function ProductManager() {
   async function uploadProductImages(files: File[]) {
     setImageUploadError("");
     if (files.some((file) => !allowedImageTypes.has(file.type))) {
-      setImageUploadError("Use a JPG, PNG, or WebP image.");
+      setImageUploadError("Use a JPG, PNG, WebP, GIF, or HEIC/HEIF image.");
       return;
     }
     if (files.some((file) => file.size === 0 || file.size > MAX_IMAGE_BYTES)) {
@@ -674,7 +674,7 @@ export default function ProductManager() {
                 <input
                   type="file"
                   multiple
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
                   disabled={uploadingImage}
                   onChange={(event) => {
                     const files = Array.from(event.currentTarget.files || []);
@@ -685,7 +685,7 @@ export default function ProductManager() {
                   aria-describedby="product-image-upload-help product-image-upload-status"
                 />
                 <span id="product-image-upload-help" className="mt-2 block text-xs font-normal text-muted">
-                  Select one or more JPG, PNG, or WebP files · up to 5 MB each · maximum {MAX_PRODUCT_IMAGES} images.
+                  Select one or more JPG, PNG, WebP, GIF, or HEIC/HEIF images · up to 5 MB each · maximum {MAX_PRODUCT_IMAGES} images. SVG files are not accepted.
                 </span>
                 {uploadingImage && (
                   <div id="product-image-upload-status" className="mt-3" role="status" aria-live="polite">

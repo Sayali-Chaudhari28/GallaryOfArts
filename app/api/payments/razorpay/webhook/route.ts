@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
+import { ObjectId } from "mongodb";
 import { getDb } from "@/lib/mongodb";
+import { getReservationExpiry, refundExpiredOrderPayment, releaseExpiredOrderReservation } from "@/lib/order-reservations";
 
 export const runtime = "nodejs";
 
@@ -10,6 +12,18 @@ type CapturedPayment = {
   amount: number;
   currency: string;
   status: string;
+  method?: string;
+};
+
+type StoreOrder = {
+  _id: ObjectId;
+  total: number;
+  paymentStatus?: string;
+  paymentMethod?: string;
+  stockReservationStatus?: string;
+  reservationExpiresAt?: Date;
+  createdAt: Date;
+  razorpayPaymentId?: string;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -56,10 +70,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false }, { status: 400 });
     }
 
-    const orders = (await getDb()).collection("orders");
+    const orders = (await getDb()).collection<StoreOrder>("orders");
     const order = await orders.findOne({
       razorpayOrderId: payment.order_id,
-      paymentMethod: "upi",
     });
     if (!order) return NextResponse.json({ ok: true });
 
@@ -70,11 +83,45 @@ export async function POST(request: Request) {
     if (order.paymentStatus === "paid") {
       return NextResponse.json({ ok: true });
     }
+    if (order.paymentStatus === "refunded" && order.razorpayPaymentId === payment.id) {
+      return NextResponse.json({ ok: true });
+    }
 
-    await orders.updateOne(
-      { _id: order._id, paymentStatus: "pending", razorpayOrderId: payment.order_id },
-      { $set: { paymentStatus: "paid", razorpayPaymentId: payment.id, updatedAt: new Date() } },
+    const expiresAt = order.reservationExpiresAt ?? getReservationExpiry(new Date(order.createdAt));
+    if (
+      order.paymentStatus === "expired" ||
+      order.stockReservationStatus === "released" ||
+      expiresAt <= new Date()
+    ) {
+      await releaseExpiredOrderReservation(order._id);
+      await refundExpiredOrderPayment(order._id, payment.id);
+      return NextResponse.json({ ok: true });
+    }
+
+    const updated = await orders.updateOne(
+      {
+        _id: order._id,
+        paymentStatus: "pending",
+        stockReservationStatus: { $ne: "released" },
+        razorpayOrderId: payment.order_id,
+      },
+      {
+        $set: {
+          paymentStatus: "paid",
+          stockReservationStatus: "consumed",
+          ...(payment.method === "upi" || payment.method === "card" ? { paymentMethod: payment.method } : {}),
+          razorpayPaymentId: payment.id,
+          updatedAt: new Date(),
+        },
+      },
     );
+    if (updated.matchedCount !== 1) {
+      const current = await orders.findOne({ _id: order._id });
+      if (current?.paymentStatus === "paid" && current.razorpayPaymentId === payment.id) {
+        return NextResponse.json({ ok: true });
+      }
+      await refundExpiredOrderPayment(order._id, payment.id);
+    }
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("Razorpay webhook processing failed:", error);

@@ -67,8 +67,31 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     const db = await getDb();
+    const collection = db.collection(isStoreOrder ? "orders" : "custom_orders");
+    if (isStoreOrder) {
+      const order = await collection.findOne(
+        { _id: new ObjectId(id) },
+        { projection: { paymentStatus: 1 } },
+      );
+      if (!order) {
+        return NextResponse.json(
+          { ok: false, message: "Order not found." },
+          { status: 404 }
+        );
+      }
+      if (
+        ["pending", "expired", "refund_pending", "refunded"].includes(String(order.paymentStatus || "")) &&
+        status !== "pending" &&
+        status !== "cancelled"
+      ) {
+        return NextResponse.json(
+          { ok: false, message: "This order cannot be processed until payment is confirmed." },
+          { status: 409 }
+        );
+      }
+    }
 
-    const result = await db.collection(isStoreOrder ? "orders" : "custom_orders").updateOne(
+    const result = await collection.updateOne(
       { _id: new ObjectId(id) },
       { $set: isStoreOrder ? { status, updatedAt: new Date() } : { status } }
     );

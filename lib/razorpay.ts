@@ -10,7 +10,16 @@ type RazorpayPayment = {
   id: string;
   order_id: string;
   amount: number;
+  amount_refunded: number;
   currency: string;
+  status: string;
+  method: string;
+};
+
+type RazorpayRefund = {
+  id: string;
+  payment_id: string;
+  amount: number;
   status: string;
 };
 
@@ -69,8 +78,10 @@ export async function getRazorpayPayment(paymentId: string): Promise<RazorpayPay
     typeof body.id !== "string" ||
     typeof body.order_id !== "string" ||
     typeof body.amount !== "number" ||
+    (typeof body.amount_refunded !== "number" && body.amount_refunded !== undefined) ||
     typeof body.currency !== "string" ||
-    typeof body.status !== "string"
+    typeof body.status !== "string" ||
+    typeof body.method !== "string"
   ) {
     throw new Error("Razorpay returned incomplete payment details.");
   }
@@ -78,8 +89,10 @@ export async function getRazorpayPayment(paymentId: string): Promise<RazorpayPay
     id: body.id,
     order_id: body.order_id,
     amount: body.amount,
+    amount_refunded: typeof body.amount_refunded === "number" ? body.amount_refunded : 0,
     currency: body.currency,
     status: body.status,
+    method: body.method,
   };
 }
 
@@ -92,8 +105,10 @@ export async function captureRazorpayPayment(paymentId: string, amount: number):
     typeof body.id !== "string" ||
     typeof body.order_id !== "string" ||
     typeof body.amount !== "number" ||
+    (typeof body.amount_refunded !== "number" && body.amount_refunded !== undefined) ||
     typeof body.currency !== "string" ||
-    typeof body.status !== "string"
+    typeof body.status !== "string" ||
+    typeof body.method !== "string"
   ) {
     throw new Error("Razorpay returned incomplete payment details.");
   }
@@ -101,7 +116,33 @@ export async function captureRazorpayPayment(paymentId: string, amount: number):
     id: body.id,
     order_id: body.order_id,
     amount: body.amount,
+    amount_refunded: typeof body.amount_refunded === "number" ? body.amount_refunded : 0,
     currency: body.currency,
+    status: body.status,
+    method: body.method,
+  };
+}
+
+export async function refundRazorpayPayment(paymentId: string, amount?: number): Promise<RazorpayRefund> {
+  if (amount !== undefined && (!Number.isSafeInteger(amount) || amount <= 0)) {
+    throw new Error("The Razorpay refund amount is invalid.");
+  }
+  const body = await razorpayRequest(`payments/${encodeURIComponent(paymentId)}/refund`, {
+    method: "POST",
+    body: JSON.stringify(amount === undefined ? {} : { amount }),
+  });
+  if (
+    typeof body.id !== "string" ||
+    typeof body.payment_id !== "string" ||
+    typeof body.amount !== "number" ||
+    typeof body.status !== "string"
+  ) {
+    throw new Error("Razorpay returned incomplete refund details.");
+  }
+  return {
+    id: body.id,
+    payment_id: body.payment_id,
+    amount: body.amount,
     status: body.status,
   };
 }

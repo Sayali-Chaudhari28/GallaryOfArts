@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { getSession } from "@/lib/auth";
 import { captureRazorpayPayment, getRazorpayPayment } from "@/lib/razorpay";
+import { getReservationExpiry, refundExpiredOrderPayment, releaseExpiredOrderReservation } from "@/lib/order-reservations";
 
 export const runtime = "nodejs";
 
@@ -13,8 +14,12 @@ type OrderDocument = {
   total: number;
   paymentMethod?: string;
   paymentStatus?: string;
+  stockReservationStatus?: string;
+  reservationExpiresAt?: Date;
+  createdAt: Date;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
+  razorpayRefundId?: string;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -41,11 +46,14 @@ export async function POST(request: Request) {
     const orders = db.collection<OrderDocument>("orders");
     const orderId = new ObjectId(body.orderId);
     const order = await orders.findOne({ _id: orderId, userId: session.userId });
-    if (!order || order.paymentMethod !== "upi" || !order.razorpayOrderId) {
-      return NextResponse.json({ ok: false, message: "No matching UPI order was found." }, { status: 404 });
+    if (!order || (order.paymentMethod !== "upi" && order.paymentMethod !== "card") || !order.razorpayOrderId) {
+      return NextResponse.json({ ok: false, message: "No matching payment order was found." }, { status: 404 });
     }
     if (order.paymentStatus === "paid" && order.razorpayPaymentId === body.razorpayPaymentId) {
       return NextResponse.json({ ok: true });
+    }
+    if (order.paymentStatus === "refunded") {
+      return NextResponse.json({ ok: false, message: "This payment has already been refunded because its stock reservation expired." }, { status: 409 });
     }
 
     const secret = process.env.RAZORPAY_KEY_SECRET;
@@ -63,10 +71,31 @@ export async function POST(request: Request) {
     if (
       payment.order_id !== order.razorpayOrderId ||
       payment.amount !== amount ||
-      payment.currency !== "INR"
+      payment.currency !== "INR" ||
+      (payment.method !== "upi" && payment.method !== "card")
     ) {
       return NextResponse.json({ ok: false, message: "The gateway payment does not match this order." }, { status: 400 });
     }
+
+    const expiresAt = order.reservationExpiresAt ?? getReservationExpiry(order.createdAt);
+    const reservationExpired = order.paymentStatus === "expired"
+      || order.stockReservationStatus === "released"
+      || expiresAt <= new Date();
+    if (reservationExpired) {
+      await releaseExpiredOrderReservation(orderId);
+      if (payment.status === "captured") {
+        await refundExpiredOrderPayment(orderId, payment.id);
+        return NextResponse.json(
+          { ok: false, message: "The 24-hour reservation expired. Razorpay received the payment, so a refund has been initiated." },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json(
+        { ok: false, message: "The 24-hour payment reservation expired. Please return to your cart and place the order again." },
+        { status: 410 },
+      );
+    }
+
     if (payment.status === "authorized") {
       payment = await captureRazorpayPayment(payment.id, amount);
     }
@@ -76,13 +105,29 @@ export async function POST(request: Request) {
 
     const updated = await orders.updateOne(
       { _id: orderId, userId: session.userId, paymentStatus: "pending", razorpayOrderId: payment.order_id },
-      { $set: { paymentStatus: "paid", razorpayPaymentId: payment.id, updatedAt: new Date() } },
+      {
+        $set: {
+          paymentStatus: "paid",
+          paymentMethod: payment.method,
+          stockReservationStatus: "consumed",
+          razorpayPaymentId: payment.id,
+          updatedAt: new Date(),
+        },
+      },
     );
     if (updated.matchedCount !== 1) {
       const current = await orders.findOne({ _id: orderId, userId: session.userId });
-      if (current?.paymentStatus !== "paid" || current.razorpayPaymentId !== payment.id) {
-        return NextResponse.json({ ok: false, message: "The order payment status could not be updated." }, { status: 409 });
+      if (current?.paymentStatus === "paid" && current.razorpayPaymentId === payment.id) {
+        return NextResponse.json({ ok: true });
       }
+      if (payment.status === "captured") {
+        await refundExpiredOrderPayment(orderId, payment.id);
+        return NextResponse.json(
+          { ok: false, message: "The reservation expired while payment was processing. A refund has been initiated." },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json({ ok: false, message: "The order payment status could not be updated." }, { status: 409 });
     }
 
     return NextResponse.json({ ok: true });

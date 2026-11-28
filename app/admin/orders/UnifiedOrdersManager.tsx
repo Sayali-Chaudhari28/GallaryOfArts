@@ -10,6 +10,8 @@ export type UnifiedOrder = {
   customer: { name: string; email: string; phone: string; address: string };
   createdAt: string | null;
   status: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
   total: number | null;
   items?: { name: string; quantity: number; price: number }[];
   customDetails?: {
@@ -58,7 +60,14 @@ export default function UnifiedOrdersManager({
     const query = search.trim().toLowerCase();
     return orders.filter((order) => {
       const matchesType = typeFilter === "all" || order.type === typeFilter;
-      const matchesStatus = statusFilter === "all" || order.status === statusFilter;
+      const awaitingPayment = order.type === "store" && order.paymentStatus === "pending";
+      const expiredPayment = order.type === "store" && order.paymentStatus === "expired";
+      const refundInProgress = order.type === "store" && order.paymentStatus === "refund_pending";
+      const matchesStatus = statusFilter === "all"
+        || (statusFilter === "awaiting-payment" ? awaitingPayment
+          : statusFilter === "payment-expired" ? expiredPayment
+            : statusFilter === "refund-pending" ? refundInProgress
+              : order.status === statusFilter);
       const searchable = [order.id, order.customer.name, order.customer.email, order.customer.phone, order.customer.address, order.customDetails?.productType, order.customDetails?.details]
         .filter(Boolean).join(" ").toLowerCase();
       return matchesType && matchesStatus && (!query || searchable.includes(query));
@@ -117,7 +126,7 @@ export default function UnifiedOrdersManager({
         <label className="text-sm font-medium text-ink">
           Order status
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="mt-2 w-full rounded-xl border border-gallery-border bg-soft-cream px-3 py-3 text-ink">
-            <option value="all">All Statuses</option>
+            <option value="all">All Statuses</option><option value="awaiting-payment">Awaiting payment</option><option value="payment-expired">Payment expired</option><option value="refund-pending">Refund processing</option>
             {[...new Set([...storeStatuses, ...customStatuses])].map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
           </select>
         </label>
@@ -138,7 +147,7 @@ export default function UnifiedOrdersManager({
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] border-collapse text-left text-sm">
             <thead className="bg-soft-cream text-xs uppercase tracking-wide text-muted">
-              <tr><th className="px-5 py-4">Order ID</th><th className="px-5 py-4">Customer</th><th className="px-5 py-4">Type</th><th className="px-5 py-4">Date</th><th className="px-5 py-4">Total</th><th className="px-5 py-4">Status</th><th className="px-5 py-4">Actions</th></tr>
+              <tr><th className="px-5 py-4">Order ID</th><th className="px-5 py-4">Customer</th><th className="px-5 py-4">Type</th><th className="px-5 py-4">Date</th><th className="px-5 py-4">Total</th><th className="px-5 py-4">Payment</th><th className="px-5 py-4">Status</th><th className="px-5 py-4">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-gallery-border">
               {visibleOrders.map((order) => (
@@ -153,9 +162,33 @@ export default function UnifiedOrdersManager({
                   <td className="whitespace-nowrap px-5 py-4 text-muted">{displayDate(order.createdAt)}</td>
                   <td className="whitespace-nowrap px-5 py-4 font-semibold">{order.total === null ? "—" : formatPrice(order.total)}</td>
                   <td className="px-5 py-4">
-                    <select value={order.status} disabled={busyId === order.id} onChange={(event) => void updateStatus(order, event.target.value)} className="rounded-lg border border-gallery-border bg-soft-cream px-2 py-2 text-ink disabled:opacity-50" aria-label={`Status for ${order.type} order ${order.id}`}>
-                      {(order.type === "store" ? storeStatuses : customStatuses).map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
-                    </select>
+                    {order.type !== "store" ? "—" : order.paymentStatus === "pending" ? (
+                      <span className="whitespace-nowrap rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">Awaiting payment</span>
+                    ) : order.paymentStatus === "paid" ? (
+                      <span className="whitespace-nowrap rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">Paid{order.paymentMethod ? ` · ${order.paymentMethod.toUpperCase()}` : ""}</span>
+                    ) : order.paymentStatus === "expired" ? (
+                      <span className="whitespace-nowrap rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-700">Expired · stock released</span>
+                    ) : order.paymentStatus === "refunded" ? (
+                      <span className="whitespace-nowrap rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-800">Refund initiated</span>
+                    ) : order.paymentStatus === "refund_pending" ? (
+                      <span className="whitespace-nowrap rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-800">Refund processing</span>
+                    ) : (
+                      <span className="whitespace-nowrap text-xs text-muted">Not recorded</span>
+                    )}
+                  </td>
+                  <td className="px-5 py-4">
+                    {order.type === "store" && ["pending", "expired", "refund_pending", "refunded"].includes(order.paymentStatus || "") ? (
+                      <div>
+                        <select value={order.status} disabled={busyId === order.id} onChange={(event) => void updateStatus(order, event.target.value)} className="rounded-lg border border-gallery-border bg-soft-cream px-2 py-2 text-ink disabled:opacity-50" aria-label={`Status for ${order.type} order ${order.id}`}>
+                          <option value="pending">{order.paymentStatus === "pending" ? "Awaiting payment" : order.paymentStatus === "expired" ? "Payment expired" : order.paymentStatus === "refund_pending" ? "Refund processing" : "Refund initiated"}</option><option value="cancelled">Cancelled</option>
+                        </select>
+                        <p className="mt-1 text-xs text-amber-800">Do not process unless paid.</p>
+                      </div>
+                    ) : (
+                      <select value={order.status} disabled={busyId === order.id} onChange={(event) => void updateStatus(order, event.target.value)} className="rounded-lg border border-gallery-border bg-soft-cream px-2 py-2 text-ink disabled:opacity-50" aria-label={`Status for ${order.type} order ${order.id}`}>
+                        {(order.type === "store" ? storeStatuses : customStatuses).map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
+                      </select>
+                    )}
                     {busyId === order.id && <span role="status" className="mt-1 block text-xs text-gray-500">Saving…</span>}
                   </td>
                   <td className="px-5 py-4">

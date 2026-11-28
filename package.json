@@ -8,6 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
+    "@netlify/functions": "^6.1.2",
     "bcryptjs": "^3.0.3",
     "curtainsjs": "^8.1.6",
     "jose": "^6.2.13",

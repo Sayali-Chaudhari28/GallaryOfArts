@@ -7,6 +7,7 @@ import { getShippingAmount } from "@/lib/shipping";
 import type { ShippingSettings } from "@/lib/shipping";
 import { getShippingSettings } from "@/lib/shipping-settings";
 import { createRazorpayOrder, getRazorpayKeyId } from "@/lib/razorpay";
+import { getReservationExpiry, releaseExpiredOrderReservation } from "@/lib/order-reservations";
 import type { CheckoutDetails } from "@/types";
 
 export const runtime = "nodejs";
@@ -16,7 +17,9 @@ type OrderItem = { productId: string; name: string; quantity: number; price: num
 type OrderDocument = {
   _id: ObjectId; userId: string; customer: CheckoutDetails; items: OrderItem[];
   subtotal: number; shipping: number; total: number; status: string; createdAt: Date; updatedAt: Date;
-  paymentMethod: "upi"; paymentStatus: "pending" | "paid"; razorpayOrderId?: string; razorpayPaymentId?: string;
+  paymentMethod: "upi" | "card"; paymentStatus: "pending" | "paid" | "expired" | "refund_pending" | "refunded";
+  stockReservationStatus?: "reserved" | "released" | "consumed"; reservationExpiresAt?: Date;
+  razorpayOrderId?: string; razorpayPaymentId?: string;
 };
 
 class OrderError extends Error {
@@ -68,7 +71,9 @@ function makeOrder(id: ObjectId, userId: string, customer: CheckoutDetails, item
   const now = new Date();
   return {
     _id: id, userId, customer, items, subtotal, shipping, total: subtotal + shipping,
-    status: "pending", paymentMethod: "upi", paymentStatus: "pending", createdAt: now, updatedAt: now,
+    status: "pending", paymentMethod: "upi", paymentStatus: "pending",
+    stockReservationStatus: "reserved", reservationExpiresAt: getReservationExpiry(now),
+    createdAt: now, updatedAt: now,
   };
 }
 
@@ -78,6 +83,18 @@ async function paymentResponse(db: Db, id: ObjectId, userId: string) {
   if (!order) throw new Error("The saved order could not be loaded.");
   if (order.paymentStatus === "paid") {
     return NextResponse.json({ ok: true, id: id.toString(), paid: true });
+  }
+  const reservationExpiresAt = order.reservationExpiresAt ?? getReservationExpiry(order.createdAt);
+  if (
+    order.paymentStatus === "expired" ||
+    order.stockReservationStatus === "released" ||
+    reservationExpiresAt <= new Date()
+  ) {
+    await releaseExpiredOrderReservation(id);
+    return NextResponse.json(
+      { ok: false, message: "Your 24-hour payment reservation expired. Return to your cart and place the order again." },
+      { status: 410 },
+    );
   }
   const keyId = getRazorpayKeyId();
   let razorpayOrderId = order.razorpayOrderId;

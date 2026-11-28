@@ -27,9 +27,9 @@ type RazorpayOptions = {
   config: {
     display: {
       blocks: {
-        upi: {
+        preferred: {
           name: string;
-          instruments: { method: "upi" }[];
+          instruments: { method: "upi" | "card" }[];
         };
       };
       sequence: string[];
@@ -169,7 +169,7 @@ export default function CheckoutPage() {
         router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
         return;
       }
-      if (!result.payment) throw new Error("The UPI payment session could not be prepared. Please try again.");
+      if (!result.payment) throw new Error("The payment session could not be prepared. Please try again.");
       if (!window.Razorpay) throw new Error("The secure UPI checkout has not loaded. Refresh the page and try again.");
 
       paymentVerificationStarted.current = false;
@@ -183,12 +183,12 @@ export default function CheckoutPage() {
         config: {
           display: {
             blocks: {
-              upi: {
-                name: "Pay via UPI",
-                instruments: [{ method: "upi" }],
+              preferred: {
+                name: "UPI or Card",
+                instruments: [{ method: "upi" }, { method: "card" }],
               },
             },
-            sequence: ["block.upi"],
+            sequence: ["block.preferred"],
             preferences: { show_default_blocks: false },
           },
         },
@@ -225,6 +225,9 @@ export default function CheckoutPage() {
       });
       checkout.open();
     } catch (err) {
+      if (err instanceof Error && /reservation expired/i.test(err.message)) {
+        clearCheckoutKey();
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -359,10 +362,10 @@ export default function CheckoutPage() {
               </div>
             </section>
             <section className="rounded-card border border-gallery-border bg-white p-6 shadow-card md:p-8">
-              <h2 className="font-display text-2xl font-medium text-ink">Payment Method</h2>
+              <h2 className="font-display text-2xl font-medium text-ink">Payment Methods</h2>
               <div className="mt-5 rounded-xl border border-primary/30 bg-soft-cream p-4">
-                <p className="font-medium text-ink">UPI via Razorpay</p>
-                <p className="mt-1 text-sm text-muted">Pay securely using a UPI app or other UPI options available at checkout.</p>
+                <p className="font-medium text-ink">UPI or Card via Razorpay</p>
+                <p className="mt-1 text-sm text-muted">Choose an available UPI or card option in secure checkout.</p>
               </div>
             </section>
           </div>
@@ -428,7 +431,7 @@ export default function CheckoutPage() {
               disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingSettingsLoading || !!shippingLoadError || shipping === null}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Opening secure checkout..." : paymentScriptReady ? "Pay securely with UPI" : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
+              {loading ? "Opening secure checkout..." : paymentScriptReady ? "Pay securely" : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">
