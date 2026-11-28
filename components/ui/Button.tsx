@@ -1,13 +1,14 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import { cn } from "@/lib/cn";
 import Link from "next/link";
 
-interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+type ButtonProps = HTMLMotionProps<"button"> & {
+  children?: React.ReactNode;
   variant?: "primary" | "secondary" | "ghost" | "gold";
   href?: string;
-}
+};
 
 export function Button({ className, variant = "primary", href, children, ...props }: ButtonProps) {
   const reduceMotion = useReducedMotion();

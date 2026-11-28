@@ -7,6 +7,18 @@ import { isValidProductImage } from "@/lib/product-image";
 export const runtime = "nodejs";
 
 type Context = { params: Promise<{ id: string }> };
+type CollectionDocument = {
+  _id: ObjectId;
+  name: string;
+  slug: string;
+  description?: string;
+  coverImage?: string;
+  published?: boolean;
+};
+type ProductDocument = {
+  collectionSlugs?: string[];
+  updatedAt?: string;
+};
 type CollectionAuthorization =
   | { ok: true; id: ObjectId }
   | { ok: false; response: NextResponse };
@@ -33,7 +45,7 @@ async function authorizedCollectionId(context: Context): Promise<CollectionAutho
 export async function PATCH(request: Request, context: Context) {
   try {
     const authorization = await authorizedCollectionId(context);
-    if (!authorization.ok) return authorization.response;
+    if (authorization.ok === false) return authorization.response;
     const body: unknown = await request.json();
     if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Invalid collection details." }, { status: 400 });
     const input = body as Record<string, unknown>;
@@ -46,7 +58,7 @@ export async function PATCH(request: Request, context: Context) {
     }
 
     const db = await getDb();
-    const collection = db.collection("collections");
+    const collection = db.collection<CollectionDocument>("collections");
     await collection.createIndex({ slug: 1 }, { unique: true, name: "unique_collection_slug" });
     const current = await collection.findOne({ _id: authorization.id });
     if (!current) return NextResponse.json({ error: "Collection not found." }, { status: 404 });
@@ -54,7 +66,7 @@ export async function PATCH(request: Request, context: Context) {
     if (duplicate) return NextResponse.json({ error: "A collection already uses that slug." }, { status: 409 });
 
     if (current.slug !== slug) {
-      await db.collection("products").updateMany(
+      await db.collection<ProductDocument>("products").updateMany(
         { collectionSlugs: current.slug },
         [{ $set: {
           collectionSlugs: {
@@ -83,13 +95,13 @@ export async function PATCH(request: Request, context: Context) {
 export async function DELETE(_request: Request, context: Context) {
   try {
     const authorization = await authorizedCollectionId(context);
-    if (!authorization.ok) return authorization.response;
+    if (authorization.ok === false) return authorization.response;
     const db = await getDb();
-    const collection = db.collection("collections");
+    const collection = db.collection<CollectionDocument>("collections");
     const current = await collection.findOne({ _id: authorization.id });
     if (!current) return NextResponse.json({ error: "Collection not found." }, { status: 404 });
 
-    await db.collection("products").updateMany(
+    await db.collection<ProductDocument>("products").updateMany(
       { collectionSlugs: current.slug },
       { $pull: { collectionSlugs: current.slug } },
     );

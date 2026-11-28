@@ -20,7 +20,7 @@ async function authorizeReview(context: Context): Promise<ReviewAuthorization> {
 export async function PATCH(request: Request, context: Context) {
   try {
     const auth = await authorizeReview(context);
-    if (!auth.ok) return auth.response;
+    if (auth.ok === false) return auth.response;
     const body: unknown = await request.json();
     const status = body && typeof body === "object" && !Array.isArray(body)
       ? (body as Record<string, unknown>).status
@@ -43,7 +43,7 @@ export async function PATCH(request: Request, context: Context) {
 export async function DELETE(_request: Request, context: Context) {
   try {
     const auth = await authorizeReview(context);
-    if (!auth.ok) return auth.response;
+    if (auth.ok === false) return auth.response;
     const result = await (await getDb()).collection("reviews").deleteOne(
       { _id: auth.id, scope: "site", productId: null },
     );
