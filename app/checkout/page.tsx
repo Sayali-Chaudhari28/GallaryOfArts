@@ -61,6 +61,7 @@ const initialDetails: CheckoutDetails = {
   notes: "",
 };
 const CHECKOUT_KEY_STORAGE = "gallery-checkout-idempotency";
+type AccountCheck = "loading" | "signed-in" | "signed-out" | "error";
 
 export default function CheckoutPage() {
   const router = useRouter();
@@ -71,8 +72,39 @@ export default function CheckoutPage() {
   const [error, setError] = useState("");
   const [paymentScriptReady, setPaymentScriptReady] = useState(false);
   const [paymentScriptFailed, setPaymentScriptFailed] = useState(false);
+  const [accountCheck, setAccountCheck] = useState<AccountCheck>("loading");
   const idempotencyKey = useRef<string | null>(null);
   const paymentVerificationStarted = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/auth/session", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not verify your account.");
+        return response.json() as Promise<{ name?: unknown; email?: unknown }>;
+      })
+      .then((session) => {
+        if (!active) return;
+        const email = session.email;
+        if (typeof email !== "string" || !email) {
+          setAccountCheck("signed-out");
+          return;
+        }
+        setCustomer((current) => ({
+          ...current,
+          name: current.name || (typeof session.name === "string" ? session.name : ""),
+          email,
+        }));
+        setAccountCheck("signed-in");
+      })
+      .catch((cause) => {
+        if (!active) return;
+        console.error("Could not verify the checkout account:", cause);
+        setAccountCheck("error");
+      });
+
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (paymentScriptReady || paymentScriptFailed) return;
@@ -113,6 +145,13 @@ export default function CheckoutPage() {
     event.preventDefault();
     if (loading) return;
     setError("");
+
+    if (accountCheck !== "signed-in") {
+      setError(accountCheck === "loading"
+        ? "Checking your account. Please wait a moment."
+        : "Please sign in before continuing to payment.");
+      return;
+    }
 
     if (items.length === 0) {
       setError("Your cart is empty. Please add a product first.");
@@ -288,6 +327,19 @@ export default function CheckoutPage() {
         </p>
         </ScrollReveal>
 
+        {accountCheck === "signed-out" && (
+          <p role="status" className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            Sign in with your Gallery of Arts account to continue.{" "}
+            <Link href="/login?redirect=%2Fcheckout" className="font-semibold underline">Sign in</Link>
+          </p>
+        )}
+        {accountCheck === "error" && (
+          <p role="alert" className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+            We couldn’t verify your account. Refresh the page or{" "}
+            <Link href="/login?redirect=%2Fcheckout" className="font-semibold underline">sign in again</Link>.
+          </p>
+        )}
+
         <ScrollReveal delay={0.08}>
         <form
           onSubmit={handleSubmit}
@@ -298,23 +350,26 @@ export default function CheckoutPage() {
               <h2 className="font-display text-2xl font-medium text-ink">
                 Delivery Details
               </h2>
+              <p className="mt-2 text-sm text-muted">
+                Add the address where you’d like your order delivered.
+              </p>
 
               <div className="mt-6 grid gap-5 sm:grid-cols-2">
                 {(
                   [
-                    ["name", "Full name"],
-                    ["phone", "Phone number"],
-                    ["email", "Email address"],
-                    ["address", "House / street address"],
-                    ["city", "City"],
-                    ["state", "State"],
-                    ["pincode", "PIN code"],
-                  ] as [keyof CheckoutDetails, string][]
-                ).map(([field, label]) => (
+                    ["name", "Full name", "Name for the delivery label"],
+                    ["phone", "Phone number", "e.g. 98765 43210"],
+                    ["email", "Account email", ""],
+                    ["address", "House / street address", "Flat, building, street, and area"],
+                    ["city", "City", "Your city or town"],
+                    ["state", "State", "Your state"],
+                    ["pincode", "PIN code", "6-digit postal PIN"],
+                  ] as [keyof CheckoutDetails, string, string][]
+                ).map(([field, label, placeholder]) => (
                   <label
                     key={field}
                     className={
-                      field === "address"
+                      field === "address" || field === "email"
                         ? "sm:col-span-2"
                         : "block"
                     }
@@ -324,24 +379,52 @@ export default function CheckoutPage() {
                     </span>
                     <input
                       required
-                      type={field === "email" ? "email" : "text"}
+                      type={field === "email" ? "email" : field === "phone" ? "tel" : "text"}
                       autoComplete={
                         field === "name"
-                          ? "name"
+                          ? "shipping name"
                           : field === "phone"
-                            ? "tel"
+                            ? "shipping tel"
                             : field === "email"
                               ? "email"
                               : field === "address"
-                                ? "street-address"
-                                : "off"
+                                ? "shipping address-line1"
+                                : field === "city"
+                                  ? "shipping address-level2"
+                                  : field === "state"
+                                    ? "shipping address-level1"
+                                    : "shipping postal-code"
                       }
+                      inputMode={field === "phone" ? "tel" : field === "pincode" ? "numeric" : undefined}
+                      pattern={field === "pincode" ? "[0-9]{6}" : undefined}
+                      title={field === "pincode" ? "Enter a 6-digit PIN code." : undefined}
+                      minLength={field === "name" ? 2 : undefined}
+                      maxLength={
+                        field === "name" ? 100
+                          : field === "phone" ? 30
+                            : field === "email" ? 254
+                              : field === "address" ? 300
+                                : field === "pincode" ? 6
+                                  : 100
+                      }
+                      readOnly={field === "email"}
                       value={customer[field] ?? ""}
                       onChange={(event) =>
                         updateField(field, event.target.value)
                       }
-                      className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-ink outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
+                      placeholder={placeholder}
+                      className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-ink outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10 read-only:bg-gray-100 read-only:text-muted"
                     />
+                    {field === "email" && (
+                      <span className="mt-2 block text-xs text-muted">
+                        Order updates will be sent to this signed-in account email.
+                      </span>
+                    )}
+                    {field === "address" && (
+                      <span className="mt-2 block text-xs text-muted">
+                        Include the flat or house number and your area for easier delivery.
+                      </span>
+                    )}
                   </label>
                 ))}
 
@@ -351,11 +434,12 @@ export default function CheckoutPage() {
                   </span>
                   <textarea
                     rows={3}
+                    maxLength={1000}
                     value={customer.notes ?? ""}
                     onChange={(event) =>
                       updateField("notes", event.target.value)
                     }
-                    placeholder="Any delivery instructions?"
+                    placeholder="Optional: landmark, best time to call, or other delivery instructions"
                     className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-ink outline-none focus:border-primary focus:ring-2 focus:ring-primary/10"
                   />
                 </label>
@@ -365,12 +449,14 @@ export default function CheckoutPage() {
               <h2 className="font-display text-2xl font-medium text-ink">Payment Methods</h2>
               <div className="mt-5 rounded-xl border border-primary/30 bg-soft-cream p-4">
                 <p className="font-medium text-ink">UPI or Card via Razorpay</p>
-                <p className="mt-1 text-sm text-muted">Choose an available UPI or card option in secure checkout.</p>
+                <p className="mt-1 text-sm leading-6 text-muted">
+                  After you continue, choose UPI or card in Razorpay’s secure checkout. Your items are reserved for 24 hours while you complete payment.
+                </p>
               </div>
             </section>
           </div>
 
-          <aside className="h-fit rounded-card border border-gallery-border bg-white p-6 shadow-card md:p-8">
+          <aside className="h-fit rounded-card border border-gallery-border bg-white p-6 shadow-card md:p-8 lg:sticky lg:top-24">
             <h2 className="font-display text-2xl font-medium text-ink">
               Your Order
             </h2>
@@ -382,7 +468,7 @@ export default function CheckoutPage() {
                   key={item.productId}
                   className="flex justify-between gap-4 text-sm"
                 >
-                  <span className="text-muted">
+                  <span className="min-w-0 break-words text-muted">
                     {product.name} × {item.quantity}
                   </span>
                   <span className="shrink-0 font-medium text-ink">
@@ -428,10 +514,11 @@ export default function CheckoutPage() {
 
             <button
               type="submit"
-              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingSettingsLoading || !!shippingLoadError || shipping === null}
+              aria-busy={loading}
+              disabled={loading || accountCheck !== "signed-in" || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingSettingsLoading || !!shippingLoadError || shipping === null}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Opening secure checkout..." : paymentScriptReady ? "Pay securely" : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
+              {loading ? "Opening secure checkout..." : accountCheck === "loading" ? "Checking your account..." : accountCheck !== "signed-in" ? "Sign in to continue" : paymentScriptReady ? `Pay securely · ${total === null ? "" : formatPrice(total)}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">
