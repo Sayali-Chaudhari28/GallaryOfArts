@@ -5,6 +5,8 @@ import { getDb } from "@/lib/mongodb";
 import { getSession } from "@/lib/auth";
 import { captureRazorpayPayment, getRazorpayPayment } from "@/lib/razorpay";
 import { getReservationExpiry, refundExpiredOrderPayment, releaseExpiredOrderReservation } from "@/lib/order-reservations";
+import { sendPaidStoreOrderEmails } from "@/lib/order-email";
+import type { CheckoutDetails } from "@/types";
 
 export const runtime = "nodejs";
 
@@ -20,6 +22,10 @@ type OrderDocument = {
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpayRefundId?: string;
+  customer: CheckoutDetails;
+  items: { name: string; quantity: number; price: number }[];
+  subtotal: number;
+  shipping: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -50,6 +56,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, message: "No matching payment order was found." }, { status: 404 });
     }
     if (order.paymentStatus === "paid" && order.razorpayPaymentId === body.razorpayPaymentId) {
+      try {
+        await sendPaidStoreOrderEmails({
+          id: order._id.toString(),
+          customer: order.customer,
+          items: order.items,
+          subtotal: order.subtotal,
+          shipping: order.shipping,
+          total: order.total,
+          paymentMethod: order.paymentMethod === "upi" || order.paymentMethod === "card"
+            ? order.paymentMethod
+            : undefined,
+        });
+      } catch (error) {
+        console.error("Could not send paid order notification emails:", error);
+      }
       return NextResponse.json({ ok: true });
     }
     if (order.paymentStatus === "refunded") {
@@ -108,7 +129,9 @@ export async function POST(request: Request) {
       {
         $set: {
           paymentStatus: "paid",
-          paymentMethod: payment.method,
+          paymentMethod: payment.method === "upi" || payment.method === "card"
+            ? payment.method
+            : undefined,
           stockReservationStatus: "consumed",
           razorpayPaymentId: payment.id,
           updatedAt: new Date(),
@@ -118,6 +141,21 @@ export async function POST(request: Request) {
     if (updated.matchedCount !== 1) {
       const current = await orders.findOne({ _id: orderId, userId: session.userId });
       if (current?.paymentStatus === "paid" && current.razorpayPaymentId === payment.id) {
+        try {
+          await sendPaidStoreOrderEmails({
+            id: current._id.toString(),
+            customer: current.customer,
+            items: current.items,
+            subtotal: current.subtotal,
+            shipping: current.shipping,
+            total: current.total,
+            paymentMethod: current.paymentMethod === "upi" || current.paymentMethod === "card"
+              ? current.paymentMethod
+              : undefined,
+          });
+        } catch (error) {
+          console.error("Could not send paid order notification emails:", error);
+        }
         return NextResponse.json({ ok: true });
       }
       if (payment.status === "captured") {
@@ -128,6 +166,22 @@ export async function POST(request: Request) {
         );
       }
       return NextResponse.json({ ok: false, message: "The order payment status could not be updated." }, { status: 409 });
+    }
+
+    try {
+      await sendPaidStoreOrderEmails({
+        id: order._id.toString(),
+        customer: order.customer,
+        items: order.items,
+        subtotal: order.subtotal,
+        shipping: order.shipping,
+        total: order.total,
+        paymentMethod: payment.method === "upi" || payment.method === "card"
+          ? payment.method
+          : undefined,
+      });
+    } catch (error) {
+      console.error("Payment succeeded, but order notification emails could not be sent:", error);
     }
 
     return NextResponse.json({ ok: true });

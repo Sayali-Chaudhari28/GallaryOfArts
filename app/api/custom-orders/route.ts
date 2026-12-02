@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import { getSession } from "@/lib/auth";
 import { isValidProductImage } from "@/lib/product-image";
+import { sendCustomOrderEmails } from "@/lib/order-email";
 import type { CustomOrder } from "@/types";
 
 export const runtime = "nodejs";
@@ -94,6 +95,15 @@ export async function POST(request: Request) {
     const result = await db
       .collection<CustomOrderDocument>("custom_orders")
       .insertOne(document);
+
+    try {
+      await sendCustomOrderEmails(result.insertedId.toString(), {
+        ...order,
+        ...(referenceImage ? { referenceImage } : {}),
+      });
+    } catch (error) {
+      console.error("Custom order was saved, but notification emails could not be sent:", error);
+    }
 
     return NextResponse.json(
       {

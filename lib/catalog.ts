@@ -119,6 +119,16 @@ export async function getPublicProducts(ids?: string[]): Promise<StoreProduct[]>
   return documents.map(toStoreProduct);
 }
 
+export async function getFeaturedProducts(limit = 4): Promise<StoreProduct[]> {
+  const db = await getDb();
+  const documents = await db.collection<ProductDocument>("products")
+    .find({ active: true, featured: true })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray();
+  return documents.map(toStoreProduct);
+}
+
 export async function getPublicProductBySlug(slug: string): Promise<StoreProduct | null> {
   const db = await getDb();
   const document = await db.collection<ProductDocument>("products").findOne({ slug, active: true });

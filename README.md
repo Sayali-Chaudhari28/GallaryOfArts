@@ -1,0 +1,68 @@
+# Gallery of Arts
+
+## Run locally
+
+1. Install Node.js 22 and npm.
+2. Install dependencies and create `.env.local` in the project root:
+
+   ```sh
+   npm ci
+   ```
+
+3. Set `MONGODB_URI` to your MongoDB connection string and add your Razorpay test credentials. Set `AUTH_SECRET` to a random value of at least 32 characters. On macOS or Linux, you can generate one with:
+
+   ```sh
+   openssl rand -base64 32
+   ```
+
+4. Start the development server:
+
+   ```sh
+   npm run dev
+   ```
+
+   Open [http://localhost:3000](http://localhost:3000).
+
+## UPI payments
+
+Checkout uses Razorpay Checkout for UPI and verifies the payment on the server before marking an order paid. Start with Razorpay test-mode credentials and test UPI details from the Razorpay dashboard. Before accepting real payments, switch to live credentials and confirm UPI is enabled for your Razorpay account.
+
+For payment confirmation when the customer closes the checkout before returning to the site, configure a Razorpay webhook:
+
+- URL: `https://YOUR_DOMAIN/api/payments/razorpay/webhook`
+- Event: `payment.captured`
+- Secret: set the same webhook secret in `RAZORPAY_WEBHOOK_SECRET`
+
+Keep all Razorpay secrets private. Never use a `NEXT_PUBLIC_` prefix for the secret or webhook secret.
+
+## Order email notifications
+
+Paid store orders send a confirmation to the customer and a notification to the shop. Custom-order requests send a receipt to the customer and a request notification to the shop. Configure these server-side environment variables in `.env.local` for local development and in Netlify for the production deploy:
+
+- `RESEND_API_KEY`: API key from your Resend account.
+- `RESEND_FROM_EMAIL`: sender address on a domain verified with Resend.
+- `ORDER_NOTIFICATION_EMAIL`: shop inbox that receives order notifications.
+
+In Netlify, set the variables under **Site configuration → Environment variables** and redeploy. Keep the Resend key private and do not use a `NEXT_PUBLIC_` prefix. The Razorpay `payment.captured` webhook retries a notification if the initial email request fails.
+
+## Deploy to Netlify
+
+1. Push this repository to GitHub and import it in Netlify.
+2. Netlify uses `netlify.toml` to build the Next.js app. The build command is `npm run build`; the config uses Node.js 22 and the Next.js Netlify plugin.
+3. In **Site configuration → Environment variables**, add the production values for:
+   - `MONGODB_URI` and, optionally, `MONGODB_DB`
+   - `AUTH_SECRET` (at least 32 characters)
+   - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`
+   - `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `ORDER_NOTIFICATION_EMAIL`
+   - `NEXT_PUBLIC_SITE_URL` (your deployed HTTPS URL)
+   - Any other `NEXT_PUBLIC_*` and Cloudinary variables used by the features you enable
+4. Configure MongoDB Atlas **Network Access** for the server making the database connection:
+   - In production, the connection comes from Netlify Functions, not visitors' devices. If your Netlify plan provides static outbound IPs, allow those IPs in Atlas.
+   - If Netlify outbound IPs are not fixed on your plan, Atlas cannot restrict access to a changing list of Netlify IPs. The alternative is an Atlas access-list entry of `0.0.0.0/0`; this allows network connections from anywhere, so use a strong database password, a least-privilege database user, and keep `MONGODB_URI` only in server-side environment variables.
+   - For local development, allow your development machine's current public IP separately. Customers should never need to be added to the Atlas access list.
+   Then trigger a deploy.
+5. After the site is live, create the Razorpay webhook above using your deployed domain and add its secret to Netlify. Redeploy after changing environment variables.
+
+Unpaid store orders reserve stock for 24 hours. A Netlify scheduled function releases the stock every five minutes after the reservation expires; scheduled functions run on published Netlify deploys, not with `npm run dev`. Keep `MONGODB_URI` configured for the function. The `payment.captured` webhook also lets the server refund a payment that arrives after its reservation has expired.
+
+Use test credentials while testing and live Razorpay credentials only for production payments.

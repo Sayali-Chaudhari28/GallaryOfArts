@@ -4,7 +4,7 @@ import Link from "next/link";
 import CustomerReviews from "@/components/CustomerReviews";
 import CollectionCover from "@/components/collections/CollectionCover";
 import { ProductGrid } from "@/components/products/ProductGrid";
-import { getPublicCollections, getPublicProducts } from "@/lib/catalog";
+import { getFeaturedProducts, getPublicCollections } from "@/lib/catalog";
 import { getApprovedSiteReviews } from "@/lib/reviews";
 import type { SiteReview } from "@/lib/reviews";
 import { ScrollReveal } from "@/components/motion/Reveal";
@@ -27,13 +27,11 @@ export const runtime = "nodejs";
 
 export default async function HomePage() {
   const [productsResult, collectionsResult, reviewsResult] = await Promise.allSettled([
-    getPublicProducts(),
+    getFeaturedProducts(4),
     getPublicCollections(),
     getApprovedSiteReviews(),
   ]);
-  const featuredProducts = productsResult.status === "fulfilled"
-    ? productsResult.value.filter((product) => product.featured).slice(0, 4)
-    : null;
+  const featuredProducts = productsResult.status === "fulfilled" ? productsResult.value : null;
   const collections = collectionsResult.status === "fulfilled"
     ? collectionsResult.value.slice(0, 3)
     : null;
@@ -48,11 +46,16 @@ export default async function HomePage() {
 
 {/* PREMIUM HERO SECTION */}
 <section
-  className="relative isolate min-h-[680px] h-[90vh] overflow-hidden bg-cover bg-center"
-  style={{
-    backgroundImage: "url('/banner/hero-floral.png')",
-  }}
+  className="relative isolate min-h-[680px] h-[90vh] overflow-hidden bg-[#24151b]"
 >
+  <Image
+    src="/banner/hero-floral.jpg"
+    alt=""
+    fill
+    priority
+    sizes="100vw"
+    className="absolute inset-0 z-0 object-cover"
+  />
   {/* Warm cinematic overlay */}
   <div className="absolute inset-0 -z-0 bg-gradient-to-r from-[#24151b]/80 via-[#35202a]/45 to-transparent" />
 
