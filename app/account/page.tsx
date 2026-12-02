@@ -16,6 +16,7 @@ import { getSession } from "@/lib/auth";
 import { getDb } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 import { ScrollReveal } from "@/components/motion/Reveal";
+import { formatPrice } from "@/lib/format";
 
 type OrderDocument = {
   _id: ObjectId;
@@ -27,6 +28,17 @@ type OrderDocument = {
   createdAt?: Date;
 };
 
+type StoreOrderDocument = {
+  _id: ObjectId;
+  userId: string;
+  items?: { name?: string; quantity?: number; price?: number }[];
+  total?: number;
+  status?: string;
+  paymentStatus?: string;
+  createdAt?: Date | string;
+  updatedAt?: Date | string;
+};
+
 export const runtime = "nodejs";
 
 function getStatusStyle(status: string) {
@@ -36,15 +48,46 @@ function getStatusStyle(status: string) {
     return "bg-emerald-50 text-emerald-700 ring-emerald-600/20";
   }
 
-  if (value.includes("progress") || value.includes("process")) {
+  if (value.includes("progress") || value.includes("process") || value.includes("shipped")) {
     return "bg-blue-50 text-blue-700 ring-blue-600/20";
   }
 
-  if (value.includes("cancel")) {
+  if (value.includes("cancel") || value.includes("expired")) {
     return "bg-red-50 text-red-700 ring-red-600/20";
   }
 
   return "bg-amber-50 text-amber-700 ring-amber-600/20";
+}
+
+function getPurchaseStatus(order: StoreOrderDocument) {
+  const status = (order.status || "pending").toLowerCase();
+  if (status === "pending") {
+    if (order.paymentStatus === "expired") return "Payment expired";
+    return order.paymentStatus === "paid" ? "Order placed" : "Awaiting payment";
+  }
+  return status.replace(/-/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function getPaymentStatusLabel(status?: string) {
+  switch (status) {
+    case "paid": return "Paid";
+    case "pending": return "Payment pending";
+    case "expired": return "Payment expired";
+    case "refund_pending": return "Refund processing";
+    case "refunded": return "Refunded";
+    default: return "Not recorded";
+  }
+}
+
+function formatOrderDate(value?: Date | string) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 export default async function AccountPage() {
@@ -56,12 +99,20 @@ export default async function AccountPage() {
 
   const db = await getDb();
 
-  const orders = await db
-    .collection<OrderDocument>("custom_orders")
-    .find({ userId: session.userId })
-    .sort({ createdAt: -1 })
-    .limit(50)
-    .toArray();
+  const [orders, purchaseOrders] = await Promise.all([
+    db
+      .collection<OrderDocument>("custom_orders")
+      .find({ userId: session.userId })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray(),
+    db
+      .collection<StoreOrderDocument>("orders")
+      .find({ userId: session.userId })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray(),
+  ]);
 
   const isOwner = session.role === "owner";
 
@@ -269,6 +320,106 @@ export default async function AccountPage() {
               </p>
             </div>
           </div>
+        </section>
+
+        {/* Customer's shop purchases */}
+        <section className="mt-12">
+          <div className="mb-5">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-primary">
+              YOUR PURCHASES
+            </p>
+            <h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-ink">
+              My Shop Orders
+            </h2>
+            <p className="mt-2 text-sm text-muted">
+              Check your payment and order progress here.
+            </p>
+          </div>
+
+          {purchaseOrders.length === 0 ? (
+            <div className="rounded-card border border-dashed border-gallery-border bg-white px-5 py-10 text-center">
+              <p className="font-semibold text-ink">No shop purchases yet</p>
+              <p className="mt-2 text-sm text-muted">
+                Orders placed from the shop will appear here.
+              </p>
+              <Link
+                href="/shop"
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-medium text-white transition hover:bg-primary-dark"
+              >
+                Explore the shop
+                <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {purchaseOrders.map((order) => {
+                const status = getPurchaseStatus(order);
+                const updatedAt = formatOrderDate(order.updatedAt || order.createdAt);
+
+                return (
+                  <article
+                    key={order._id.toString()}
+                    className="rounded-card border border-gallery-border bg-white p-5 shadow-card sm:p-6"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <h3 className="font-semibold text-ink">Shop order</h3>
+                        <p className="mt-1 break-all text-xs text-muted">
+                          Order reference: {order._id.toString()}
+                        </p>
+                        {formatOrderDate(order.createdAt) && (
+                          <p className="mt-1 text-xs text-muted">
+                            Placed on {formatOrderDate(order.createdAt)}
+                          </p>
+                        )}
+                      </div>
+                      <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ring-inset ${getStatusStyle(status)}`}>
+                        {status}
+                      </span>
+                    </div>
+
+                    <div className="mt-5 grid gap-5 border-t border-gallery-border pt-5 sm:grid-cols-[1fr_auto]">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-muted">
+                          Items
+                        </p>
+                        <ul className="mt-2 space-y-2 text-sm text-ink">
+                          {(order.items || []).map((item, index) => (
+                            <li key={`${item.name || "item"}-${index}`} className="flex justify-between gap-4">
+                              <span>{item.name || "Product"} × {item.quantity || 0}</span>
+                              {typeof item.price === "number" && typeof item.quantity === "number" && (
+                                <span className="shrink-0">{formatPrice(item.price * item.quantity)}</span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div className="sm:min-w-40 sm:text-right">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-muted">
+                          Payment
+                        </p>
+                        <p className="mt-2 text-sm font-medium text-ink">
+                          {getPaymentStatusLabel(order.paymentStatus)}
+                        </p>
+                        <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-muted">
+                          Total
+                        </p>
+                        <p className="mt-1 text-lg font-semibold text-ink">
+                          {formatPrice(typeof order.total === "number" ? order.total : 0)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {updatedAt && (
+                      <p className="mt-4 border-t border-gallery-border pt-3 text-xs text-muted">
+                        Status last updated {updatedAt}. Refresh this page to see the latest update.
+                      </p>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Customer's own custom requests */}
