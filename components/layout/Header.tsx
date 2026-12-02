@@ -3,10 +3,11 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { Heart, ShoppingBag, Search, Menu, X } from "lucide-react";
+import { Heart, ShoppingBag, Search, Menu, X, UserRound } from "lucide-react";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCart } from "@/context/CartProvider";
+import { useWishlist } from "@/context/WishlistProvider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 type HeaderProps = { session: { role: "customer" | "owner" } | null };
@@ -19,6 +20,7 @@ export default function Header({ session }: HeaderProps) {
   const router = useRouter();
   const reduceMotion = useReducedMotion();
   const { count } = useCart();
+  const { count: wishlistCount } = useWishlist();
 
   useEffect(() => {
     let active = true;
@@ -120,11 +122,31 @@ export default function Header({ session }: HeaderProps) {
             </Link>
 
             <Link
+              href="/wishlist"
+              aria-label={`Wishlist, ${wishlistCount} ${wishlistCount === 1 ? "item" : "items"}`}
+              className="relative text-gray-700 transition hover:text-pink-600"
+            >
+              <Heart size={20} />
+              {wishlistCount > 0 && (
+                <motion.span
+                  key={wishlistCount}
+                  aria-hidden="true"
+                  initial={reduceMotion ? false : { scale: 0.65, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 28 }}
+                  className="absolute -right-2 -top-2 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-pink-600 px-1 text-[10px] font-bold leading-none text-white"
+                >
+                  {wishlistCount > 99 ? "99+" : wishlistCount}
+                </motion.span>
+              )}
+            </Link>
+
+            <Link
               href="/account"
               aria-label="My account"
               className="text-gray-700 transition hover:text-pink-600"
             >
-              <Heart size={20} />
+              <UserRound size={20} />
             </Link>
 
             <Link

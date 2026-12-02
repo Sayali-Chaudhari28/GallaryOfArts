@@ -22,27 +22,29 @@ export function ProductCard({ product, showQuickView = true }: { product: Produc
       whileHover={reduceMotion ? undefined : { y: -5 }}
       transition={{ duration: 0.3, ease: "easeOut" }}
     >
-      <Link href={`/product/${product.slug}`} className="relative block aspect-[4/5] overflow-hidden bg-soft-cream">
-        <ProductImage
-          src={product.images[0]}
-          alt={product.name}
-          fill
-          className="p-4 motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:scale-105"
-        />
-        <div className="absolute left-3 top-3 flex flex-col gap-1">
-          {product.bestSeller ? (
-            <span className="rounded-full bg-accent px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-ink">
-              Best seller
-            </span>
-          ) : null}
-          {product.customizable ? (
-            <span className="rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-primary">
-              Customisable
-            </span>
-          ) : null}
-        </div>
-        <WishlistButton productId={product.id} className="absolute right-3 top-3" />
-      </Link>
+      <div className="relative aspect-[4/5] overflow-hidden bg-soft-cream">
+        <Link href={`/product/${product.slug}`} className="absolute inset-0">
+          <ProductImage
+            src={product.images[0]}
+            alt={product.name}
+            fill
+            className="p-4 motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:scale-105"
+          />
+          <div className="absolute left-3 top-3 flex flex-col gap-1">
+            {product.bestSeller ? (
+              <span className="rounded-full bg-accent px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-ink">
+                Best seller
+              </span>
+            ) : null}
+            {product.customizable ? (
+              <span className="rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-primary">
+                Customisable
+              </span>
+            ) : null}
+          </div>
+        </Link>
+        <WishlistButton productId={product.id} className="absolute right-3 top-3 z-10" />
+      </div>
       <div className="flex flex-1 flex-col p-4">
         <p className="text-[11px] uppercase tracking-[0.16em] text-muted">{product.category}</p>
         <Link href={`/product/${product.slug}`} className="mt-1 font-display text-lg leading-snug text-ink hover:text-primary">
