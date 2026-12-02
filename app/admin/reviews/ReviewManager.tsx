@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Star } from "lucide-react";
+import { AdminSearch } from "@/components/admin/AdminSearch";
 
 type Review = {
   id: string;
@@ -15,6 +16,7 @@ type Review = {
 export default function ReviewManager() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [filter, setFilter] = useState<"all" | Review["status"]>("pending");
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
@@ -37,10 +39,14 @@ export default function ReviewManager() {
 
   useEffect(() => { void loadReviews(); }, [loadReviews]);
 
-  const visibleReviews = useMemo(
-    () => filter === "all" ? reviews : reviews.filter((review) => review.status === filter),
-    [filter, reviews],
-  );
+  const visibleReviews = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return reviews.filter((review) => {
+      const matchesStatus = filter === "all" || review.status === filter;
+      const searchable = `${review.id} ${review.name} ${review.comment} ${review.rating} ${review.status}`.toLowerCase();
+      return matchesStatus && (!query || searchable.includes(query));
+    });
+  }, [filter, reviews, search]);
 
   async function updateReview(review: Review, action: "approved" | "rejected" | "delete") {
     if (action === "delete" && !window.confirm("Permanently remove this feedback?")) return;
@@ -67,7 +73,7 @@ export default function ReviewManager() {
     <section className="space-y-5">
       {error && <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-xl bg-green-50 p-4 text-sm text-green-800">{notice}</p>}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-gallery-border bg-white p-4 shadow-card">
+      <div className="grid gap-4 rounded-card border border-gallery-border bg-white p-4 shadow-card md:grid-cols-[1fr_minmax(18rem,1.5fr)_auto] md:items-end">
         <label className="flex items-center gap-3 text-sm font-medium" htmlFor="review-status-filter">
           Show
           <select id="review-status-filter" value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} className="rounded-lg border border-gallery-border bg-soft-cream px-3 py-2 text-ink">
@@ -77,6 +83,14 @@ export default function ReviewManager() {
             <option value="all">All feedback</option>
           </select>
         </label>
+        <AdminSearch
+          id="admin-review-search"
+          label="Search reviews"
+          showLabel
+          value={search}
+          onChange={setSearch}
+          placeholder="Search by name, comment, or rating..."
+        />
         <button type="button" onClick={() => void loadReviews()} disabled={loading} className="rounded-full border border-gallery-border px-4 py-2 text-sm font-medium transition hover:bg-soft-pink disabled:opacity-50">{loading ? "Refreshing…" : "Refresh"}</button>
       </div>
 
@@ -84,8 +98,8 @@ export default function ReviewManager() {
         <p role="status" className="rounded-2xl bg-white p-12 text-center text-sm text-gray-600">Loading feedback…</p>
       ) : visibleReviews.length === 0 ? (
         <div className="rounded-card border border-gallery-border bg-white p-12 text-center shadow-card">
-          <h2 className="font-display text-lg font-medium">No {filter === "all" ? "feedback" : `${filter} feedback`} yet</h2>
-          <p className="mt-2 text-sm text-muted">New customer submissions will appear here for moderation.</p>
+          <h2 className="font-display text-lg font-medium">{search.trim() ? "No feedback matches that search" : `No ${filter === "all" ? "feedback" : `${filter} feedback`} yet`}</h2>
+          <p className="mt-2 text-sm text-muted">{search.trim() ? "Try another search or change the status filter." : "New customer submissions will appear here for moderation."}</p>
         </div>
       ) : (
         <div className="space-y-4">

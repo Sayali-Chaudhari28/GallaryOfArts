@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 import { isValidProductImage } from "@/lib/product-image";
+import { AdminSearch } from "@/components/admin/AdminSearch";
 
 type Collection = {
   _id: string;
@@ -37,6 +38,7 @@ export default function CollectionManager() {
   const [coverUploadFailed, setCoverUploadFailed] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
 
   const loadCollections = useCallback(async () => {
     setLoading(true);
@@ -200,6 +202,13 @@ export default function CollectionManager() {
   }
 
   const inputClass = "mt-2 w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-sm text-ink outline-none focus:border-primary focus:ring-2 focus:ring-primary/10";
+  const query = search.trim().toLowerCase();
+  const filteredCollections = collections.filter((collection) =>
+    [collection.name, collection.slug, collection.description]
+      .join(" ")
+      .toLowerCase()
+      .includes(query),
+  );
 
   return (
     <div className="space-y-6">
@@ -268,14 +277,26 @@ export default function CollectionManager() {
         </form>
       )}
 
+      {!loading && collections.length > 0 && (
+        <AdminSearch
+          id="admin-collection-search"
+          label="Search collections"
+          value={search}
+          onChange={setSearch}
+          placeholder="Search collections by name, slug, or description..."
+        />
+      )}
+
       <section className="overflow-hidden rounded-card border border-gallery-border bg-white shadow-card">
         {loading ? (
           <p role="status" className="p-10 text-center text-sm text-gray-600">Loading collections…</p>
         ) : collections.length === 0 ? (
           <p className="p-10 text-center text-sm text-gray-600">No collections yet. Add one to make it available for product assignment.</p>
+        ) : filteredCollections.length === 0 ? (
+          <p className="p-10 text-center text-sm text-gray-600">No collections match that search.</p>
         ) : (
           <div className="divide-y divide-gallery-border">
-            {collections.map((collection) => (
+            {filteredCollections.map((collection) => (
               <article key={collection._id} className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
                 <div className="relative h-24 w-full shrink-0 overflow-hidden rounded-xl bg-soft-cream sm:w-32">
                   {collection.coverImage ? <Image src={collection.coverImage} alt={collection.name} fill sizes="128px" className="object-cover" unoptimized /> : <div className="flex h-full items-center justify-center text-xs text-gray-500">No cover image</div>}

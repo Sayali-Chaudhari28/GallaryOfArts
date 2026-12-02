@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { AdminSearch } from "@/components/admin/AdminSearch";
 
 type Product = {
   _id: string;
@@ -819,12 +820,13 @@ export default function ProductManager() {
         )}
 
         <div className="border-b border-gallery-border p-5">
-          <input
-            type="search"
+          <AdminSearch
+            id="admin-product-search"
+            label="Search products"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={setSearch}
             placeholder="Search products by name or category..."
-            className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-sm text-ink outline-none focus:border-primary md:max-w-md"
+            className="md:max-w-md"
           />
         </div>
 

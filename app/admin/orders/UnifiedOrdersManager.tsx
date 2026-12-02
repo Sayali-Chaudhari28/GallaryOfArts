@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { formatPrice } from "@/lib/format";
+import { AdminSearch } from "@/components/admin/AdminSearch";
 
 export type UnifiedOrder = {
   id: string;
@@ -130,10 +131,14 @@ export default function UnifiedOrdersManager({
             {[...new Set([...storeStatuses, ...customStatuses])].map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
           </select>
         </label>
-        <label className="text-sm font-medium text-ink">
-          Search orders
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Order ID, name, email, phone…" className="mt-2 w-full rounded-xl border border-gallery-border bg-soft-cream px-3 py-3 text-ink outline-none focus:border-primary" />
-        </label>
+        <AdminSearch
+          id="admin-order-search"
+          label="Search orders"
+          showLabel
+          value={search}
+          onChange={setSearch}
+          placeholder="Order ID, name, email, phone…"
+        />
       </div>
 
       <div className="border-b border-gallery-border px-5 py-3 text-sm text-muted">{visibleOrders.length} of {orders.length} orders</div>
