@@ -117,6 +117,8 @@ export default function LoginPage() {
                   autoComplete="email"
                   required
                   maxLength={254}
+                  autoCapitalize="none"
+                  spellCheck={false}
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   placeholder="you@example.com"

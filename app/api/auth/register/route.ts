@@ -31,7 +31,7 @@ export async function POST(request: Request) {
 
     const input = body as Record<string, unknown>;
     const name = cleanText(input.name, 100);
-    const email = cleanText(input.email, 254).toLowerCase();
+    const email = (typeof input.email === "string" ? input.email.trim() : "").toLowerCase();
     const password =
       typeof input.password === "string" ? input.password : "";
 
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
         { ok: false, message: "Please enter a valid email address." },
         { status: 400 }
@@ -95,7 +95,6 @@ export async function POST(request: Request) {
       // Registration succeeded, but session creation failed.
       // Do not expose internal details to the browser.
       console.error("Registration session creation failed:", sessionError);
-
       return NextResponse.json(
         {
           ok: true,
