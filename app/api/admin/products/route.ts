@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import { requireOwner } from "@/lib/permissions";
 import { normalizeProductImages } from "@/lib/product-image";
+import { parseProductParcel } from "@/lib/product-shipping";
 
 export const runtime = "nodejs";
 
@@ -71,6 +72,7 @@ export async function POST(request: Request) {
     const description = cleanText(body.description, 2000);
     const price = Number(body.price);
     const stock = Number(body.stock);
+    const parcel = parseProductParcel(body);
 
     if (
       !name ||
@@ -80,7 +82,8 @@ export async function POST(request: Request) {
       !Number.isFinite(price) ||
       price < 0 ||
       !Number.isInteger(stock) ||
-      stock < 0
+      stock < 0 ||
+      !parcel
     ) {
       return NextResponse.json(
         { error: "Enter a name, slug, category, image, valid price and stock." },
@@ -126,6 +129,7 @@ export async function POST(request: Request) {
       featured: body.featured === true,
       active: body.active !== false,
       collectionSlugs,
+      ...parcel,
       createdAt: now,
       updatedAt: now,
     };

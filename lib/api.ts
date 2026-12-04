@@ -43,6 +43,7 @@ export async function submitOrder(payload: {
   customer: CheckoutDetails;
   items: { productId: string; quantity: number; color?: string }[];
   idempotencyKey: string;
+  shippingQuote?: string;
 }) {
   const response = await fetch("/api/orders", {
     method: "POST",

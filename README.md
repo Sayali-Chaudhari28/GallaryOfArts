@@ -45,6 +45,23 @@ Paid store orders send a confirmation to the customer and a notification to the 
 
 In Netlify, set the variables under **Site configuration → Environment variables** and redeploy. Keep the Resend key private and do not use a `NEXT_PUBLIC_` prefix. The Razorpay `payment.captured` webhook retries a notification if the initial email request fails.
 
+## Shiprocket delivery
+
+Shiprocket integration is off by default, so the existing shipping charges continue to work until the Shiprocket account and pickup location are ready. Before enabling live checkout rates:
+
+1. Create a Shiprocket account, add and verify the pickup location, and create an API user in the Shiprocket dashboard.
+2. In Admin → Products, enter the packed weight (kg) and length, width, and height (cm) for each product. Live rates cannot be requested for a cart containing products without all four measurements.
+3. Add these server-side environment variables in `.env.local` and Netlify:
+   - `SHIPROCKET_API_EMAIL` and `SHIPROCKET_API_PASSWORD` for the API user.
+   - `SHIPROCKET_PICKUP_LOCATION` with the exact pickup-location name shown by Shiprocket.
+   - `SHIPROCKET_PICKUP_PIN` with the pickup PIN code.
+   - `SHIPROCKET_WEBHOOK_SECRET` with a private, random secret for delivery status notifications.
+   - `SHIPROCKET_ENABLED=true` to turn on live courier rates and shipment booking.
+4. Configure Shiprocket's tracking webhook to call `https://YOUR_DOMAIN/api/fulfillment-events` and send the same secret in its `x-api-key` header. Keep the callback path free of Shiprocket-specific terms as required by Shiprocket's webhook setup.
+5. Redeploy after setting environment variables. Checkout will show live courier choices; only paid orders can be booked by an admin. Customer order pages show the assigned AWB and tracking status received from Shiprocket.
+
+Products in one order are quoted as one parcel: weights are added, the largest length and width are used, and individual heights are stacked. Until `SHIPROCKET_ENABLED=true`, checkout continues using the current standard/free-shipping settings. Keep Shiprocket credentials and webhook secrets private; do not use a `NEXT_PUBLIC_` prefix.
+
 ## Deploy to Netlify
 
 1. Push this repository to GitHub and import it in Netlify.
@@ -54,6 +71,7 @@ In Netlify, set the variables under **Site configuration → Environment variabl
    - `AUTH_SECRET` (at least 32 characters)
    - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`
    - `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `ORDER_NOTIFICATION_EMAIL`
+   - Shiprocket variables above, only after the Shiprocket account and pickup location are ready
    - `NEXT_PUBLIC_SITE_URL` (your deployed HTTPS URL)
    - Any other `NEXT_PUBLIC_*` and Cloudinary variables used by the features you enable
 4. Configure MongoDB Atlas **Network Access** for the server making the database connection:

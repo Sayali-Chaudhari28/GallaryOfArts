@@ -6,6 +6,7 @@ import { formatPrice } from "@/lib/format";
 import { getDb } from "@/lib/mongodb";
 import { requireOwner } from "@/lib/permissions";
 import { isValidProductImage } from "@/lib/product-image";
+import { ShiprocketBookingButton } from "@/components/admin/ShiprocketBookingButton";
 
 export const runtime = "nodejs";
 
@@ -106,11 +107,22 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                 <Field label="Payment status" value={order.paymentStatus || "Not recorded"} />
                 <Field label="Order status" value={status} />
                 <Field label="Tracking" value={order.trackingNumber || order.trackingCode} />
+                {order.shippingProvider === "shiprocket" && <Field label="Courier" value={order.shippingCourierName} />}
+                {order.shippingProvider === "shiprocket" && <Field label="Shiprocket AWB" value={order.shiprocketAwb} />}
+                {order.shippingProvider === "shiprocket" && <Field label="Courier status" value={order.deliveryTrackingStatus} />}
+                {order.shippingProvider === "shiprocket" && <Field label="Estimated delivery" value={order.shippingEstimatedDelivery} />}
                 <Field label="Delivery date" value={order.deliveryDate} />
                 <Field label="Delivery address" value={order.deliveryAddress || fullAddress} />
                 <OptionalText label="Customer notes" value={customer.notes} />
                 <OptionalText label="Internal notes" value={order.internalNotes} />
               </dl>
+              {order.shippingProvider === "shiprocket" && order.paymentStatus === "paid" && status !== "cancelled" && (
+                <ShiprocketBookingButton
+                  orderId={id}
+                  awb={typeof order.shiprocketAwb === "string" ? order.shiprocketAwb : undefined}
+                  pickupRequested={Boolean(order.shiprocketPickupRequestedAt)}
+                />
+              )}
             </section>
           ) : (
             <section className="rounded-card border border-gallery-border bg-white p-6 shadow-card">

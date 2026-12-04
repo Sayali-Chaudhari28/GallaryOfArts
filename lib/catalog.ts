@@ -79,6 +79,10 @@ function toStoreProduct(document: ProductDocument): StoreProduct {
     seoDescription: typeof document.seoDescription === "string" ? document.seoDescription : description,
     active: document.active === true,
     shopCategory,
+    ...(typeof document.weightKg === "number" ? { weightKg: document.weightKg } : {}),
+    ...(typeof document.lengthCm === "number" ? { lengthCm: document.lengthCm } : {}),
+    ...(typeof document.breadthCm === "number" ? { breadthCm: document.breadthCm } : {}),
+    ...(typeof document.heightCm === "number" ? { heightCm: document.heightCm } : {}),
     ...(typeof document.subCategory === "string" && document.subCategory
       ? { subCategory: document.subCategory }
       : {}),

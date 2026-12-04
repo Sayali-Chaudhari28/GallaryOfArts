@@ -21,11 +21,21 @@ type Product = {
   featured: boolean;
   active: boolean;
   collectionSlugs: string[];
+  weightKg?: number;
+  lengthCm?: number;
+  breadthCm?: number;
+  heightCm?: number;
 };
 
 type AdminCollection = { _id: string; name: string; slug: string; published: boolean };
 
-type ProductForm = Omit<Product, "_id" | "images"> & { images: string[] };
+type ProductForm = Omit<Product, "_id" | "images" | "weightKg" | "lengthCm" | "breadthCm" | "heightCm"> & {
+  images: string[];
+  weightKg: number | "";
+  lengthCm: number | "";
+  breadthCm: number | "";
+  heightCm: number | "";
+};
 
 const emptyForm: ProductForm = {
   name: "",
@@ -41,6 +51,10 @@ const emptyForm: ProductForm = {
   featured: false,
   active: true,
   collectionSlugs: [],
+  weightKg: "",
+  lengthCm: "",
+  breadthCm: "",
+  heightCm: "",
 };
 
 const shopCategories = [
@@ -180,6 +194,10 @@ export default function ProductManager() {
       featured: product.featured,
       active: product.active,
       collectionSlugs: Array.isArray(product.collectionSlugs) ? product.collectionSlugs : [],
+      weightKg: product.weightKg ?? "",
+      lengthCm: product.lengthCm ?? "",
+      breadthCm: product.breadthCm ?? "",
+      heightCm: product.heightCm ?? "",
     });
 
     setEditingId(product._id);
@@ -305,6 +323,10 @@ export default function ProductManager() {
       slug: form.slug.trim() || makeSlug(form.name),
       price: Number(form.price),
       stock: Number(form.stock),
+      weightKg: form.weightKg === "" ? undefined : Number(form.weightKg),
+      lengthCm: form.lengthCm === "" ? undefined : Number(form.lengthCm),
+      breadthCm: form.breadthCm === "" ? undefined : Number(form.breadthCm),
+      heightCm: form.heightCm === "" ? undefined : Number(form.heightCm),
       subCategory: form.subCategory || "",
       image: form.images[0] || form.image,
       images: form.images,
@@ -561,6 +583,39 @@ export default function ProductManager() {
                   }
                 />
               </label>
+
+              <fieldset className="rounded-xl border border-[#EAE3ED] bg-white p-4 md:col-span-2">
+                <legend className="px-1 text-sm font-semibold">Shipping package (optional until live rates are enabled)</legend>
+                <p className="mb-4 text-xs leading-5 text-muted">
+                  Enter the packed size and weight of one unit. Weight is in kilograms; dimensions are in centimetres.
+                  Live Shiprocket rates require all four values for every cart item.
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {([
+                    ["weightKg", "Weight (kg)", 100, "0.001"],
+                    ["lengthCm", "Length (cm)", 200, "0.1"],
+                    ["breadthCm", "Width (cm)", 200, "0.1"],
+                    ["heightCm", "Height (cm)", 200, "0.1"],
+                  ] as const).map(([field, label, max, step]) => (
+                    <label key={field} className="text-sm font-medium">
+                      {label}
+                      <input
+                        type="number"
+                        min="0"
+                        max={max}
+                        step={step}
+                        className={inputClass}
+                        value={form[field]}
+                        onChange={(event) => setForm((current) => ({
+                          ...current,
+                          [field]: event.target.value === "" ? "" : Number(event.target.value),
+                        }))}
+                        placeholder="Not set"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
 
               <label className="text-sm font-medium">
                 Shop category *

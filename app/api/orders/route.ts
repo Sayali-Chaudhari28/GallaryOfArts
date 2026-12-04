@@ -8,11 +8,31 @@ import type { ShippingSettings } from "@/lib/shipping";
 import { getShippingSettings } from "@/lib/shipping-settings";
 import { createRazorpayOrder, getRazorpayKeyId } from "@/lib/razorpay";
 import { getReservationExpiry, releaseExpiredOrderReservation } from "@/lib/order-reservations";
+import {
+  getCourierRates,
+  isShiprocketEnabled,
+  packProducts,
+  readShippingQuote,
+  sameParcel,
+  sameShippingItems,
+  type ShippingQuote,
+} from "@/lib/shiprocket";
 import type { CheckoutDetails } from "@/types";
 
 export const runtime = "nodejs";
 
-type ProductDocument = { _id: ObjectId; name: string; price: number; stock: number; active: boolean; image?: string };
+type ProductDocument = {
+  _id: ObjectId;
+  name: string;
+  price: number;
+  stock: number;
+  active: boolean;
+  image?: string;
+  weightKg?: number;
+  lengthCm?: number;
+  breadthCm?: number;
+  heightCm?: number;
+};
 type OrderItem = { productId: string; name: string; quantity: number; price: number; image?: string };
 type OrderDocument = {
   _id: ObjectId; userId: string; customer: CheckoutDetails; items: OrderItem[];
@@ -20,6 +40,11 @@ type OrderDocument = {
   paymentMethod: "upi" | "card"; paymentStatus: "pending" | "paid" | "expired" | "refund_pending" | "refunded";
   stockReservationStatus?: "reserved" | "released" | "consumed"; reservationExpiresAt?: Date;
   razorpayOrderId?: string; razorpayPaymentId?: string;
+  shippingProvider?: "shiprocket";
+  shippingCourierId?: number;
+  shippingCourierName?: string;
+  shippingEstimatedDelivery?: string;
+  shippingParcel?: { weight: number; length: number; breadth: number; height: number };
 };
 
 class OrderError extends Error {
@@ -65,14 +90,28 @@ function validateProducts(documents: ProductDocument[], quantities: Map<string, 
   return { products, items };
 }
 
-function makeOrder(id: ObjectId, userId: string, customer: CheckoutDetails, items: OrderItem[], shippingSettings: ShippingSettings): OrderDocument {
+function makeOrder(
+  id: ObjectId,
+  userId: string,
+  customer: CheckoutDetails,
+  items: OrderItem[],
+  shippingSettings: ShippingSettings,
+  liveShipping?: ShippingQuote,
+): OrderDocument {
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const shipping = getShippingAmount(subtotal, shippingSettings);
+  const shipping = liveShipping?.amount ?? getShippingAmount(subtotal, shippingSettings);
   const now = new Date();
   return {
     _id: id, userId, customer, items, subtotal, shipping, total: subtotal + shipping,
     status: "pending", paymentMethod: "upi", paymentStatus: "pending",
     stockReservationStatus: "reserved", reservationExpiresAt: getReservationExpiry(now),
+    ...(liveShipping ? {
+      shippingProvider: "shiprocket" as const,
+      shippingCourierId: liveShipping.courierId,
+      shippingCourierName: liveShipping.courierName,
+      shippingEstimatedDelivery: liveShipping.estimatedDelivery,
+      shippingParcel: liveShipping.parcel,
+    } : {}),
     createdAt: now, updatedAt: now,
   };
 }
@@ -120,12 +159,40 @@ async function paymentResponse(db: Db, id: ObjectId, userId: string) {
   });
 }
 
-async function createWithCompensation(db: Db, id: ObjectId, userId: string, customer: CheckoutDetails, quantities: Map<string, number>, shippingSettings: ShippingSettings) {
+function verifyPackedParcel(
+  products: Map<string, ProductDocument>,
+  quantities: Map<string, number>,
+  quote: ShippingQuote,
+) {
+  try {
+    const parcel = packProducts(
+      [...quantities].map(([productId, quantity]) => ({ productId, quantity })),
+      [...products.values()],
+    );
+    if (!sameParcel(parcel, quote.parcel)) {
+      throw new OrderError("Product package details changed. Refresh delivery rates and try again.", 409);
+    }
+  } catch (error) {
+    if (error instanceof OrderError) throw error;
+    throw new OrderError(error instanceof Error ? error.message : "Product shipping details are incomplete.", 409);
+  }
+}
+
+async function createWithCompensation(
+  db: Db,
+  id: ObjectId,
+  userId: string,
+  customer: CheckoutDetails,
+  quantities: Map<string, number>,
+  shippingSettings: ShippingSettings,
+  liveShipping?: ShippingQuote,
+) {
   const productsCollection = db.collection<ProductDocument>("products");
   const ordersCollection = db.collection<OrderDocument>("orders");
   const ids = [...quantities.keys()].map((key) => new ObjectId(key));
   const docs = await productsCollection.find({ _id: { $in: ids }, active: true }).toArray();
   const { products, items } = validateProducts(docs, quantities);
+  if (liveShipping) verifyPackedParcel(products, quantities, liveShipping);
   const reserved: Array<{ id: ObjectId; quantity: number }> = [];
 
   const rollback = async () => {
@@ -160,7 +227,7 @@ async function createWithCompensation(db: Db, id: ObjectId, userId: string, cust
       reserved.push({ id: productObjectId, quantity });
     }
 
-    const inserted = await ordersCollection.insertOne(makeOrder(id, userId, customer, items, shippingSettings));
+    const inserted = await ordersCollection.insertOne(makeOrder(id, userId, customer, items, shippingSettings, liveShipping));
     if (!inserted.acknowledged) throw new Error("MongoDB did not acknowledge the order write.");
     return { id: inserted.insertedId, duplicate: false };
   } catch (error) {
@@ -200,6 +267,9 @@ export async function POST(request: Request) {
     if (!customer.name || !customer.phone || !customer.address || !customer.city || !customer.state || !customer.pincode || body.items.length === 0 || body.items.length > 50) {
       return NextResponse.json({ ok: false, message: "Please provide valid customer and order details." }, { status: 400 });
     }
+    if (!/^\d{6}$/.test(customer.pincode)) {
+      return NextResponse.json({ ok: false, message: "Enter a valid 6-digit delivery PIN code." }, { status: 400 });
+    }
 
     const quantities = new Map<string, number>();
     for (const raw of body.items) {
@@ -220,6 +290,38 @@ export async function POST(request: Request) {
     if (previous) return paymentResponse(db, previous._id, session.userId);
 
     const shippingSettings = await getShippingSettings();
+    let liveShipping: ShippingQuote | undefined;
+    if (isShiprocketEnabled()) {
+      const quote = readShippingQuote(body.shippingQuote);
+      const requestedItems = [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
+      if (
+        !quote ||
+        quote.userId !== session.userId ||
+        quote.pincode !== customer.pincode ||
+        quote.expiresAt <= Date.now() ||
+        !sameShippingItems(quote.items, requestedItems)
+      ) {
+        throw new OrderError("Your delivery rate expired or no longer matches the order. Refresh the courier rates and try again.", 409);
+      }
+
+      const ids = [...quantities.keys()].map((key) => new ObjectId(key));
+      const productDocs = await db.collection<ProductDocument>("products")
+        .find({ _id: { $in: ids }, active: true })
+        .toArray();
+      const { products } = validateProducts(productDocs, quantities);
+      verifyPackedParcel(products, quantities, quote);
+      try {
+        const freshRates = await getCourierRates(customer.pincode, quote.parcel);
+        const selectedRate = freshRates.find((rate) => rate.courierId === quote.courierId);
+        if (!selectedRate || selectedRate.amount !== quote.amount || selectedRate.courierName !== quote.courierName) {
+          throw new OrderError("The courier rate changed. Refresh delivery rates and try again.", 409);
+        }
+      } catch (error) {
+        if (error instanceof OrderError) throw error;
+        throw new OrderError(error instanceof Error ? error.message : "Could not verify the selected courier. Refresh rates and try again.", 502);
+      }
+      liveShipping = quote;
+    }
 
     const mongoSession = (await getMongoClient()).startSession();
     let transactionsNotSupported = false;
@@ -232,6 +334,7 @@ export async function POST(request: Request) {
         const ids = [...quantities.keys()].map((key) => new ObjectId(key));
         const docs = await productsCollection.find({ _id: { $in: ids }, active: true }, { session: mongoSession }).toArray();
         const { products, items } = validateProducts(docs, quantities);
+        if (liveShipping) verifyPackedParcel(products, quantities, liveShipping);
         for (const [productId, quantity] of quantities) {
           const product = products.get(productId)!;
           const updated = await productsCollection.updateOne(
@@ -241,7 +344,7 @@ export async function POST(request: Request) {
           );
           if (updated.matchedCount !== 1) throw new OrderError(`${product.name} stock or price changed. Refresh your cart and try again.`, 409);
         }
-        const inserted = await orders.insertOne(makeOrder(id, session.userId, customer, items, shippingSettings), { session: mongoSession });
+        const inserted = await orders.insertOne(makeOrder(id, session.userId, customer, items, shippingSettings, liveShipping), { session: mongoSession });
         if (!inserted.acknowledged) throw new Error("MongoDB did not acknowledge the order write.");
       });
     } catch (error) {
@@ -257,7 +360,7 @@ export async function POST(request: Request) {
 
     if (transactionsNotSupported) {
       console.warn("MongoDB transactions are unavailable; using atomic stock updates with compensating rollback.");
-      const result = await createWithCompensation(db, id, session.userId, customer, quantities, shippingSettings);
+      const result = await createWithCompensation(db, id, session.userId, customer, quantities, shippingSettings, liveShipping);
       return paymentResponse(db, new ObjectId(result.id), session.userId);
     }
     return paymentResponse(db, id, session.userId);

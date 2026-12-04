@@ -46,6 +46,10 @@ export interface Product {
   reviews: Review[];
   seoTitle: string;
   seoDescription: string;
+  weightKg?: number;
+  lengthCm?: number;
+  breadthCm?: number;
+  heightCm?: number;
 }
 
 export type StoreProduct = Pick<

@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { requireOwner } from "@/lib/permissions";
 import { normalizeProductImages } from "@/lib/product-image";
+import { parseProductParcel } from "@/lib/product-shipping";
 
 export const runtime = "nodejs";
 
@@ -50,6 +51,7 @@ export async function PATCH(request: Request, context: Context) {
     const description = cleanText(body.description, 2000);
     const price = Number(body.price);
     const stock = Number(body.stock);
+    const parcel = parseProductParcel(body);
 
     if (
       !name ||
@@ -59,7 +61,8 @@ export async function PATCH(request: Request, context: Context) {
       !Number.isFinite(price) ||
       price < 0 ||
       !Number.isInteger(stock) ||
-      stock < 0
+      stock < 0 ||
+      !parcel
     ) {
       return NextResponse.json(
         { error: "Check the product details, price, stock and main image." },
@@ -119,8 +122,16 @@ export async function PATCH(request: Request, context: Context) {
           active: body.active !== false,
           updatedAt: new Date().toISOString(),
     };
+    const unsetFields = Object.fromEntries(
+      ["weightKg", "lengthCm", "breadthCm", "heightCm"]
+        .filter((field) => !(field in parcel))
+        .map((field) => [field, ""]),
+    );
+    Object.assign(setFields, parcel);
     if (collectionSlugs) setFields.collectionSlugs = collectionSlugs;
-    const result = await collection.updateOne({ _id: productId }, { $set: setFields });
+    const update: { $set: Record<string, unknown>; $unset?: Record<string, string> } = { $set: setFields };
+    if (Object.keys(unsetFields).length) update.$unset = unsetFields;
+    const result = await collection.updateOne({ _id: productId }, update);
 
     if (!result.matchedCount) {
       return NextResponse.json({ error: "Product not found." }, { status: 404 });
