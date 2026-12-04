@@ -272,7 +272,7 @@ export async function POST(request: Request) {
     }
 
     const customerInput = body.customer;
-    const customerEmail = (session?.email || cleanField(customerInput.email, 254)).trim().toLowerCase();
+    const customerEmail = (cleanField(customerInput.email, 254) || session?.email || "").trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
       return NextResponse.json({ ok: false, message: "Enter a valid email address for your order." }, { status: 400 });
     }

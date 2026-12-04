@@ -69,7 +69,6 @@ const initialDetails: CheckoutDetails = {
   notes: "",
 };
 const CHECKOUT_KEY_STORAGE = "gallery-checkout-idempotency";
-type AccountCheck = "loading" | "signed-in" | "guest";
 
 export default function CheckoutPage() {
   const router = useRouter();
@@ -80,7 +79,6 @@ export default function CheckoutPage() {
   const [error, setError] = useState("");
   const [paymentScriptReady, setPaymentScriptReady] = useState(false);
   const [paymentScriptFailed, setPaymentScriptFailed] = useState(false);
-  const [accountCheck, setAccountCheck] = useState<AccountCheck>("loading");
   const [shippingRateMode, setShippingRateMode] = useState<"legacy" | "loading" | "live" | "error">("legacy");
   const [shippingRates, setShippingRates] = useState<LiveRate[]>([]);
   const [selectedShippingQuote, setSelectedShippingQuote] = useState("");
@@ -100,21 +98,16 @@ export default function CheckoutPage() {
       .then((session) => {
         if (!active) return;
         const email = session.email;
-        if (typeof email !== "string" || !email) {
-          setAccountCheck("guest");
-          return;
-        }
+        if (typeof email !== "string" || !email) return;
         setCustomer((current) => ({
           ...current,
           name: current.name || (typeof session.name === "string" ? session.name : ""),
-          email,
+          email: current.email || email,
         }));
-        setAccountCheck("signed-in");
       })
       .catch((cause) => {
         if (!active) return;
         console.error("Could not verify the checkout account:", cause);
-        setAccountCheck("guest");
       });
 
     return () => { active = false; };
@@ -485,19 +478,16 @@ export default function CheckoutPage() {
                                 : field === "pincode" ? 6
                                   : 100
                       }
-                      readOnly={field === "email" && accountCheck === "signed-in"}
                       value={customer[field] ?? ""}
                       onChange={(event) =>
                         updateField(field, event.target.value)
                       }
                       placeholder={placeholder}
-                      className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-ink outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10 read-only:bg-gray-100 read-only:text-muted"
+                      className="w-full rounded-xl border border-gallery-border bg-soft-cream px-4 py-3 text-ink outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
                     />
                     {field === "email" && (
                       <span className="mt-2 block text-xs text-muted">
-                        {accountCheck === "signed-in"
-                          ? "Order updates will be sent to this signed-in account email."
-                          : "We’ll send your order confirmation and secure tracking link to this email."}
+                        Order confirmations and updates will be sent to this email.
                       </span>
                     )}
                     {field === "address" && (
