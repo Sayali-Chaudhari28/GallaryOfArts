@@ -45,6 +45,8 @@ Paid store orders send a confirmation to the customer and a notification to the 
 
 In Netlify, set the variables under **Site configuration → Environment variables** and redeploy. Keep the Resend key private and do not use a `NEXT_PUBLIC_` prefix. The Razorpay `payment.captured` webhook retries a notification if the initial email request fails.
 
+Customers can check out as guests. Guest order confirmations include a signed tracking link sent to the checkout email; keep `AUTH_SECRET` stable so existing links continue to work, and set `NEXT_PUBLIC_SITE_URL` to the deployed HTTPS URL.
+
 ## Shiprocket delivery
 
 Shiprocket integration is off by default, so the existing shipping charges continue to work until the Shiprocket account and pickup location are ready. Before enabling live checkout rates:

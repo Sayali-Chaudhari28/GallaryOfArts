@@ -69,7 +69,7 @@ const initialDetails: CheckoutDetails = {
   notes: "",
 };
 const CHECKOUT_KEY_STORAGE = "gallery-checkout-idempotency";
-type AccountCheck = "loading" | "signed-in" | "signed-out" | "error";
+type AccountCheck = "loading" | "signed-in" | "guest";
 
 export default function CheckoutPage() {
   const router = useRouter();
@@ -101,7 +101,7 @@ export default function CheckoutPage() {
         if (!active) return;
         const email = session.email;
         if (typeof email !== "string" || !email) {
-          setAccountCheck("signed-out");
+          setAccountCheck("guest");
           return;
         }
         setCustomer((current) => ({
@@ -114,14 +114,14 @@ export default function CheckoutPage() {
       .catch((cause) => {
         if (!active) return;
         console.error("Could not verify the checkout account:", cause);
-        setAccountCheck("error");
+        setAccountCheck("guest");
       });
 
     return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    if (!/^\d{6}$/.test(customer.pincode) || items.length === 0) {
+    if (!/^\d{6}$/.test(customer.pincode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) || items.length === 0) {
       setShippingRateMode("legacy");
       setShippingRates([]);
       setSelectedShippingQuote("");
@@ -137,7 +137,7 @@ export default function CheckoutPage() {
       void fetch("/api/shipping-rates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pincode: customer.pincode, items: requestItems }),
+        body: JSON.stringify({ pincode: customer.pincode, email: customer.email, items: requestItems }),
         cache: "no-store",
       })
         .then(async (response) => {
@@ -172,7 +172,7 @@ export default function CheckoutPage() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [customer.pincode, shippingItemsKey, items, shippingRateRetry]);
+  }, [customer.pincode, customer.email, shippingItemsKey, items, shippingRateRetry]);
 
   useEffect(() => {
     if (paymentScriptReady || paymentScriptFailed) return;
@@ -219,13 +219,6 @@ export default function CheckoutPage() {
     event.preventDefault();
     if (loading) return;
     setError("");
-
-    if (accountCheck !== "signed-in") {
-      setError(accountCheck === "loading"
-        ? "Checking your account. Please wait a moment."
-        : "Please sign in before continuing to payment.");
-      return;
-    }
 
     if (items.length === 0) {
       setError("Your cart is empty. Please add a product first.");
@@ -292,7 +285,9 @@ export default function CheckoutPage() {
       if (result.paid) {
         clearCheckoutKey();
         clear();
-        router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
+        router.push(result.guestTrackingToken
+          ? `/order-tracking?id=${encodeURIComponent(result.id)}&token=${encodeURIComponent(result.guestTrackingToken)}`
+          : `/order-success?id=${encodeURIComponent(result.id)}`);
         return;
       }
       if (!result.payment) throw new Error("The payment session could not be prepared. Please try again.");
@@ -326,10 +321,13 @@ export default function CheckoutPage() {
               orderId: result.id,
               razorpayPaymentId: payment.razorpay_payment_id,
               razorpaySignature: payment.razorpay_signature,
+              ...(result.guestTrackingToken ? { guestTrackingToken: result.guestTrackingToken } : {}),
             });
             clearCheckoutKey();
             clear();
-            router.push(`/order-success?id=${encodeURIComponent(result.id)}`);
+            router.push(result.guestTrackingToken
+              ? `/order-tracking?id=${encodeURIComponent(result.id)}&token=${encodeURIComponent(result.guestTrackingToken)}`
+              : `/order-success?id=${encodeURIComponent(result.id)}`);
           } catch (verificationError) {
             setError(verificationError instanceof Error ? verificationError.message : "We could not verify your payment.");
           } finally {
@@ -414,18 +412,11 @@ export default function CheckoutPage() {
         </p>
         </ScrollReveal>
 
-        {accountCheck === "signed-out" && (
-          <p role="status" className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            Sign in with your Gallery of Arts account to continue.{" "}
-            <Link href="/login?redirect=%2Fcheckout" className="font-semibold underline">Sign in</Link>
-          </p>
-        )}
-        {accountCheck === "error" && (
-          <p role="alert" className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-            We couldn’t verify your account. Refresh the page or{" "}
-            <Link href="/login?redirect=%2Fcheckout" className="font-semibold underline">sign in again</Link>.
-          </p>
-        )}
+        <p className="mt-6 rounded-xl border border-gallery-border bg-white p-4 text-sm text-muted">
+          You can check out as a guest.{" "}
+          <Link href="/login?redirect=%2Fcheckout" className="font-semibold text-primary underline">Sign in</Link>
+          {" "}if you want your order saved to your account. Guest orders receive a secure tracking link by email.
+        </p>
 
         <ScrollReveal delay={0.08}>
         <form
@@ -446,7 +437,7 @@ export default function CheckoutPage() {
                   [
                     ["name", "Full name", "Name for the delivery label"],
                     ["phone", "Phone number", "e.g. 98765 43210"],
-                    ["email", "Account email", ""],
+                    ["email", "Email address", ""],
                     ["address", "House / street address", "Flat, building, street, and area"],
                     ["city", "City", "Your city or town"],
                     ["state", "State", "Your state"],
@@ -494,7 +485,7 @@ export default function CheckoutPage() {
                                 : field === "pincode" ? 6
                                   : 100
                       }
-                      readOnly={field === "email"}
+                      readOnly={field === "email" && accountCheck === "signed-in"}
                       value={customer[field] ?? ""}
                       onChange={(event) =>
                         updateField(field, event.target.value)
@@ -504,7 +495,9 @@ export default function CheckoutPage() {
                     />
                     {field === "email" && (
                       <span className="mt-2 block text-xs text-muted">
-                        Order updates will be sent to this signed-in account email.
+                        {accountCheck === "signed-in"
+                          ? "Order updates will be sent to this signed-in account email."
+                          : "We’ll send your order confirmation and secure tracking link to this email."}
                       </span>
                     )}
                     {field === "address" && (
@@ -635,10 +628,10 @@ export default function CheckoutPage() {
             <button
               type="submit"
               aria-busy={loading}
-              disabled={loading || accountCheck !== "signed-in" || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingSettingsLoading || !!shippingLoadError || shipping === null)}
+              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingSettingsLoading || !!shippingLoadError || shipping === null)}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Opening secure checkout..." : accountCheck === "loading" ? "Checking your account..." : accountCheck !== "signed-in" ? "Sign in to continue" : paymentScriptReady ? `Pay securely · ${shippingRateMode === "live" ? formatPrice(subtotal + (shippingRates.find((rate) => rate.quote === selectedShippingQuote)?.amount || 0)) : total === null ? "" : formatPrice(total)}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
+              {loading ? "Opening secure checkout..." : paymentScriptReady ? `Pay securely · ${shippingRateMode === "live" ? formatPrice(subtotal + (shippingRates.find((rate) => rate.quote === selectedShippingQuote)?.amount || 0)) : total === null ? "" : formatPrice(total)}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">

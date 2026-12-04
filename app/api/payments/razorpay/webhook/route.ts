@@ -19,6 +19,7 @@ type CapturedPayment = {
 
 type StoreOrder = {
   _id: ObjectId;
+  userId?: string;
   total: number;
   paymentStatus?: string;
   paymentMethod?: string;
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
     if (order.paymentStatus === "paid") {
       await sendPaidStoreOrderEmails({
         id: order._id.toString(),
+        userId: order.userId,
         customer: order.customer,
         items: order.items,
         subtotal: order.subtotal,
@@ -137,6 +139,7 @@ export async function POST(request: Request) {
       if (current?.paymentStatus === "paid" && current.razorpayPaymentId === payment.id) {
         await sendPaidStoreOrderEmails({
           id: current._id.toString(),
+          userId: current.userId,
           customer: current.customer,
           items: current.items,
           subtotal: current.subtotal,
@@ -154,6 +157,7 @@ export async function POST(request: Request) {
 
     await sendPaidStoreOrderEmails({
       id: order._id.toString(),
+      userId: order.userId,
       customer: order.customer,
       items: order.items,
       subtotal: order.subtotal,

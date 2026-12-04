@@ -6,13 +6,14 @@ import { getSession } from "@/lib/auth";
 import { captureRazorpayPayment, getRazorpayPayment } from "@/lib/razorpay";
 import { getReservationExpiry, refundExpiredOrderPayment, releaseExpiredOrderReservation } from "@/lib/order-reservations";
 import { sendPaidStoreOrderEmails } from "@/lib/order-email";
+import { verifyGuestTrackingToken } from "@/lib/guest-order-tracking";
 import type { CheckoutDetails } from "@/types";
 
 export const runtime = "nodejs";
 
 type OrderDocument = {
   _id: ObjectId;
-  userId: string;
+  userId?: string;
   total: number;
   paymentMethod?: string;
   paymentStatus?: string;
@@ -35,7 +36,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export async function POST(request: Request) {
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json({ ok: false, message: "Please sign in to verify this payment." }, { status: 401 });
 
     const body: unknown = await request.json();
     if (
@@ -51,14 +51,24 @@ export async function POST(request: Request) {
     const db = await getDb();
     const orders = db.collection<OrderDocument>("orders");
     const orderId = new ObjectId(body.orderId);
-    const order = await orders.findOne({ _id: orderId, userId: session.userId });
-    if (!order || (order.paymentMethod !== "upi" && order.paymentMethod !== "card") || !order.razorpayOrderId) {
+    const order = await orders.findOne({ _id: orderId });
+    const authenticatedOwner = Boolean(session && order?.userId === session.userId);
+    const guestOwner = Boolean(
+      order &&
+      !order.userId &&
+      verifyGuestTrackingToken(orderId.toString(), order.customer.email, body.guestTrackingToken),
+    );
+    if (!order || (!authenticatedOwner && !guestOwner)) {
+      return NextResponse.json({ ok: false, message: "No matching payment order was found." }, { status: 404 });
+    }
+    if ((order.paymentMethod !== "upi" && order.paymentMethod !== "card") || !order.razorpayOrderId) {
       return NextResponse.json({ ok: false, message: "No matching payment order was found." }, { status: 404 });
     }
     if (order.paymentStatus === "paid" && order.razorpayPaymentId === body.razorpayPaymentId) {
       try {
         await sendPaidStoreOrderEmails({
           id: order._id.toString(),
+          userId: order.userId,
           customer: order.customer,
           items: order.items,
           subtotal: order.subtotal,
@@ -125,7 +135,12 @@ export async function POST(request: Request) {
     }
 
     const updated = await orders.updateOne(
-      { _id: orderId, userId: session.userId, paymentStatus: "pending", razorpayOrderId: payment.order_id },
+      {
+        _id: orderId,
+        ...(order.userId ? { userId: order.userId } : { userId: { $exists: false } }),
+        paymentStatus: "pending",
+        razorpayOrderId: payment.order_id,
+      },
       {
         $set: {
           paymentStatus: "paid",
@@ -139,11 +154,15 @@ export async function POST(request: Request) {
       },
     );
     if (updated.matchedCount !== 1) {
-      const current = await orders.findOne({ _id: orderId, userId: session.userId });
+      const current = await orders.findOne({
+        _id: orderId,
+        ...(order.userId ? { userId: order.userId } : { userId: { $exists: false } }),
+      });
       if (current?.paymentStatus === "paid" && current.razorpayPaymentId === payment.id) {
         try {
           await sendPaidStoreOrderEmails({
             id: current._id.toString(),
+            userId: current.userId,
             customer: current.customer,
             items: current.items,
             subtotal: current.subtotal,
@@ -171,6 +190,7 @@ export async function POST(request: Request) {
     try {
       await sendPaidStoreOrderEmails({
         id: order._id.toString(),
+        userId: order.userId,
         customer: order.customer,
         items: order.items,
         subtotal: order.subtotal,

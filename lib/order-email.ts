@@ -1,9 +1,11 @@
 import "server-only";
 
 import type { CheckoutDetails, CustomOrder } from "@/types";
+import { createGuestTrackingUrl } from "@/lib/guest-order-tracking";
 
 type StoreOrderEmail = {
   id: string;
+  userId?: string;
   customer: CheckoutDetails;
   items: { name: string; quantity: number; price: number }[];
   subtotal: number;
@@ -60,6 +62,9 @@ function orderItemsText(items: StoreOrderEmail["items"]): string {
 export async function sendPaidStoreOrderEmails(order: StoreOrderEmail): Promise<void> {
   const ownerEmail = requiredEnv("ORDER_NOTIFICATION_EMAIL");
   const items = orderItemsText(order.items);
+  const guestTrackingUrl = order.userId
+    ? ""
+    : createGuestTrackingUrl(order.id, order.customer.email);
   const address = [
     order.customer.address,
     order.customer.city,
@@ -105,7 +110,9 @@ export async function sendPaidStoreOrderEmails(order: StoreOrderEmail): Promise<
         `Shipping: ${formatPrice(order.shipping)}`,
         `Total: ${formatPrice(order.total)}`,
         "",
-        "We’ll be in touch if we need anything else.",
+        ...(guestTrackingUrl
+          ? [`Track your order securely: ${guestTrackingUrl}`]
+          : ["We’ll be in touch if we need anything else."]),
       ].join("\n"),
       `store-paid-${order.id}-customer`,
     ),

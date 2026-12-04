@@ -8,6 +8,7 @@ import type { ShippingSettings } from "@/lib/shipping";
 import { getShippingSettings } from "@/lib/shipping-settings";
 import { createRazorpayOrder, getRazorpayKeyId } from "@/lib/razorpay";
 import { getReservationExpiry, releaseExpiredOrderReservation } from "@/lib/order-reservations";
+import { createGuestTrackingToken } from "@/lib/guest-order-tracking";
 import {
   getCourierRates,
   isShiprocketEnabled,
@@ -35,7 +36,7 @@ type ProductDocument = {
 };
 type OrderItem = { productId: string; name: string; quantity: number; price: number; image?: string };
 type OrderDocument = {
-  _id: ObjectId; userId: string; customer: CheckoutDetails; items: OrderItem[];
+  _id: ObjectId; userId?: string; customer: CheckoutDetails; items: OrderItem[];
   subtotal: number; shipping: number; total: number; status: string; createdAt: Date; updatedAt: Date;
   paymentMethod: "upi" | "card"; paymentStatus: "pending" | "paid" | "expired" | "refund_pending" | "refunded";
   stockReservationStatus?: "reserved" | "released" | "consumed"; reservationExpiresAt?: Date;
@@ -46,6 +47,7 @@ type OrderDocument = {
   shippingEstimatedDelivery?: string;
   shippingParcel?: { weight: number; length: number; breadth: number; height: number };
 };
+type OrderOwner = { userId?: string; email: string };
 
 class OrderError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -59,8 +61,14 @@ function cleanField(value: unknown, maxLength: number): string {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
-function idempotentOrderId(userId: string, key: string) {
-  return new ObjectId(createHash("sha256").update(`${userId}:${key}`).digest("hex").slice(0, 24));
+function idempotentOrderId(ownerKey: string, key: string) {
+  return new ObjectId(createHash("sha256").update(`${ownerKey}:${key}`).digest("hex").slice(0, 24));
+}
+
+function ownedOrderFilter(id: ObjectId, owner: OrderOwner) {
+  return owner.userId
+    ? { _id: id, userId: owner.userId }
+    : { _id: id, userId: { $exists: false }, "customer.email": owner.email };
 }
 
 function isDuplicateKey(error: unknown) {
@@ -92,7 +100,7 @@ function validateProducts(documents: ProductDocument[], quantities: Map<string, 
 
 function makeOrder(
   id: ObjectId,
-  userId: string,
+  userId: string | undefined,
   customer: CheckoutDetails,
   items: OrderItem[],
   shippingSettings: ShippingSettings,
@@ -102,7 +110,7 @@ function makeOrder(
   const shipping = liveShipping?.amount ?? getShippingAmount(subtotal, shippingSettings);
   const now = new Date();
   return {
-    _id: id, userId, customer, items, subtotal, shipping, total: subtotal + shipping,
+    _id: id, ...(userId ? { userId } : {}), customer, items, subtotal, shipping, total: subtotal + shipping,
     status: "pending", paymentMethod: "upi", paymentStatus: "pending",
     stockReservationStatus: "reserved", reservationExpiresAt: getReservationExpiry(now),
     ...(liveShipping ? {
@@ -116,12 +124,17 @@ function makeOrder(
   };
 }
 
-async function paymentResponse(db: Db, id: ObjectId, userId: string) {
+async function paymentResponse(db: Db, id: ObjectId, owner: OrderOwner) {
   const orders = db.collection<OrderDocument>("orders");
-  const order = await orders.findOne({ _id: id, userId });
+  const order = await orders.findOne(ownedOrderFilter(id, owner));
   if (!order) throw new Error("The saved order could not be loaded.");
   if (order.paymentStatus === "paid") {
-    return NextResponse.json({ ok: true, id: id.toString(), paid: true });
+    return NextResponse.json({
+      ok: true,
+      id: id.toString(),
+      paid: true,
+      ...(!owner.userId ? { guestTrackingToken: createGuestTrackingToken(id.toString(), owner.email) } : {}),
+    });
   }
   const reservationExpiresAt = order.reservationExpiresAt ?? getReservationExpiry(order.createdAt);
   if (
@@ -145,10 +158,10 @@ async function paymentResponse(db: Db, id: ObjectId, userId: string) {
       throw new Error("Razorpay returned an order with an unexpected amount or currency.");
     }
     await orders.updateOne(
-      { _id: id, userId, paymentStatus: "pending", razorpayOrderId: { $exists: false } },
+      { ...ownedOrderFilter(id, owner), paymentStatus: "pending", razorpayOrderId: { $exists: false } },
       { $set: { razorpayOrderId: gatewayOrder.id, updatedAt: new Date() } },
     );
-    const savedOrder = await orders.findOne({ _id: id, userId });
+    const savedOrder = await orders.findOne(ownedOrderFilter(id, owner));
     if (!savedOrder?.razorpayOrderId) throw new Error("The payment order could not be saved.");
     razorpayOrderId = savedOrder.razorpayOrderId;
   }
@@ -156,6 +169,7 @@ async function paymentResponse(db: Db, id: ObjectId, userId: string) {
     ok: true,
     id: id.toString(),
     payment: { keyId, orderId: razorpayOrderId, amount: Math.round(order.total * 100), currency: "INR" },
+    ...(!owner.userId ? { guestTrackingToken: createGuestTrackingToken(id.toString(), owner.email) } : {}),
   });
 }
 
@@ -181,7 +195,7 @@ function verifyPackedParcel(
 async function createWithCompensation(
   db: Db,
   id: ObjectId,
-  userId: string,
+  owner: OrderOwner,
   customer: CheckoutDetails,
   quantities: Map<string, number>,
   shippingSettings: ShippingSettings,
@@ -227,17 +241,17 @@ async function createWithCompensation(
       reserved.push({ id: productObjectId, quantity });
     }
 
-    const inserted = await ordersCollection.insertOne(makeOrder(id, userId, customer, items, shippingSettings, liveShipping));
+    const inserted = await ordersCollection.insertOne(makeOrder(id, owner.userId, customer, items, shippingSettings, liveShipping));
     if (!inserted.acknowledged) throw new Error("MongoDB did not acknowledge the order write.");
     return { id: inserted.insertedId, duplicate: false };
   } catch (error) {
     if (isDuplicateKey(error)) {
       await rollback();
-      const duplicate = await ordersCollection.findOne({ _id: id, userId });
+      const duplicate = await ordersCollection.findOne(ownedOrderFilter(id, owner));
       if (duplicate) return { id, duplicate: true };
       throw error;
     }
-    const saved = await ordersCollection.findOne({ _id: id, userId }).catch(() => null);
+    const saved = await ordersCollection.findOne(ownedOrderFilter(id, owner)).catch(() => null);
     if (saved) return { id, duplicate: true };
     await rollback();
     throw error;
@@ -247,7 +261,6 @@ async function createWithCompensation(
 export async function POST(request: Request) {
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json({ ok: false, message: "Please sign in before placing your order." }, { status: 401 });
     getRazorpayKeyId();
 
     const body: unknown = await request.json();
@@ -259,8 +272,12 @@ export async function POST(request: Request) {
     }
 
     const customerInput = body.customer;
+    const customerEmail = (session?.email || cleanField(customerInput.email, 254)).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+      return NextResponse.json({ ok: false, message: "Enter a valid email address for your order." }, { status: 400 });
+    }
     const customer: CheckoutDetails = {
-      name: cleanField(customerInput.name, 100), phone: cleanField(customerInput.phone, 30), email: session.email,
+      name: cleanField(customerInput.name, 100), phone: cleanField(customerInput.phone, 30), email: customerEmail,
       address: cleanField(customerInput.address, 300), city: cleanField(customerInput.city, 100),
       state: cleanField(customerInput.state, 100), pincode: cleanField(customerInput.pincode, 20), notes: cleanField(customerInput.notes, 1000),
     };
@@ -283,11 +300,13 @@ export async function POST(request: Request) {
       quantities.set(productId, combined);
     }
 
-    const id = idempotentOrderId(session.userId, body.idempotencyKey);
+    const owner: OrderOwner = { ...(session ? { userId: session.userId } : {}), email: customer.email };
+    const ownerKey = session?.userId || `guest:${customer.email}`;
+    const id = idempotentOrderId(ownerKey, body.idempotencyKey);
     const db = await getDb();
     const orders = db.collection<OrderDocument>("orders");
-    const previous = await orders.findOne({ _id: id, userId: session.userId });
-    if (previous) return paymentResponse(db, previous._id, session.userId);
+    const previous = await orders.findOne(ownedOrderFilter(id, owner));
+    if (previous) return paymentResponse(db, previous._id, owner);
 
     const shippingSettings = await getShippingSettings();
     let liveShipping: ShippingQuote | undefined;
@@ -296,7 +315,7 @@ export async function POST(request: Request) {
       const requestedItems = [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
       if (
         !quote ||
-        quote.userId !== session.userId ||
+        quote.userId !== ownerKey ||
         quote.pincode !== customer.pincode ||
         quote.expiresAt <= Date.now() ||
         !sameShippingItems(quote.items, requestedItems)
@@ -327,7 +346,7 @@ export async function POST(request: Request) {
     let transactionsNotSupported = false;
     try {
       await mongoSession.withTransaction(async () => {
-        const prior = await orders.findOne({ _id: id, userId: session.userId }, { session: mongoSession });
+        const prior = await orders.findOne(ownedOrderFilter(id, owner), { session: mongoSession });
         if (prior) return;
 
         const productsCollection = db.collection<ProductDocument>("products");
@@ -344,14 +363,14 @@ export async function POST(request: Request) {
           );
           if (updated.matchedCount !== 1) throw new OrderError(`${product.name} stock or price changed. Refresh your cart and try again.`, 409);
         }
-        const inserted = await orders.insertOne(makeOrder(id, session.userId, customer, items, shippingSettings, liveShipping), { session: mongoSession });
+        const inserted = await orders.insertOne(makeOrder(id, owner.userId, customer, items, shippingSettings, liveShipping), { session: mongoSession });
         if (!inserted.acknowledged) throw new Error("MongoDB did not acknowledge the order write.");
       });
     } catch (error) {
       if (transactionsUnsupported(error)) transactionsNotSupported = true;
       else if (isDuplicateKey(error)) {
-        const duplicate = await orders.findOne({ _id: id, userId: session.userId });
-        if (duplicate) return paymentResponse(db, duplicate._id, session.userId);
+        const duplicate = await orders.findOne(ownedOrderFilter(id, owner));
+        if (duplicate) return paymentResponse(db, duplicate._id, owner);
         throw error;
       } else throw error;
     } finally {
@@ -360,10 +379,10 @@ export async function POST(request: Request) {
 
     if (transactionsNotSupported) {
       console.warn("MongoDB transactions are unavailable; using atomic stock updates with compensating rollback.");
-      const result = await createWithCompensation(db, id, session.userId, customer, quantities, shippingSettings, liveShipping);
-      return paymentResponse(db, new ObjectId(result.id), session.userId);
+      const result = await createWithCompensation(db, id, owner, customer, quantities, shippingSettings, liveShipping);
+      return paymentResponse(db, new ObjectId(result.id), owner);
     }
-    return paymentResponse(db, id, session.userId);
+    return paymentResponse(db, id, owner);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ ok: false, message: error.message }, { status: error.status });
     console.error("Create shop order failed:", error);

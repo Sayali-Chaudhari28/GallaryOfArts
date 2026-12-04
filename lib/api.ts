@@ -58,6 +58,7 @@ export async function submitOrder(payload: {
     ok: boolean;
     id: string;
     paid?: boolean;
+    guestTrackingToken?: string;
     payment?: { keyId: string; orderId: string; amount: number; currency: string };
   }>;
 }
@@ -66,6 +67,7 @@ export async function verifyUpiPayment(payload: {
   orderId: string;
   razorpayPaymentId: string;
   razorpaySignature: string;
+  guestTrackingToken?: string;
 }) {
   const response = await fetch("/api/payments/razorpay/verify", {
     method: "POST",

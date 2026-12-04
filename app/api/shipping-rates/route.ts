@@ -23,11 +23,16 @@ export async function POST(request: Request) {
 
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json({ message: "Sign in to request delivery rates." }, { status: 401 });
     const body: unknown = await request.json();
     if (!isRecord(body) || typeof body.pincode !== "string" || !/^\d{6}$/.test(body.pincode) || !Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
       return NextResponse.json({ message: "Enter a valid delivery PIN code and cart." }, { status: 400 });
     }
+    const pincode = body.pincode;
+    const email = session?.email || (typeof body.email === "string" ? body.email.trim().toLowerCase() : "");
+    if (!session && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ message: "Enter a valid email address to request delivery rates." }, { status: 400 });
+    }
+    const ownerKey = session?.userId || `guest:${email}`;
 
     const quantities = new Map<string, number>();
     for (const raw of body.items) {
@@ -49,14 +54,14 @@ export async function POST(request: Request) {
     }
     const items: RequestedItem[] = [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
     const parcel = packProducts(items, products);
-    const rates = await getCourierRates(body.pincode, parcel);
+    const rates = await getCourierRates(pincode, parcel);
     return NextResponse.json({
       enabled: true,
       rates: rates.map((rate) => ({
         ...rate,
         quote: createShippingQuote({
-          userId: session.userId,
-          pincode: body.pincode as string,
+          userId: ownerKey,
+          pincode,
           items,
           parcel,
           courierId: rate.courierId,
