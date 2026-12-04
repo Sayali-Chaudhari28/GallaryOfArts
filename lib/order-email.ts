@@ -1,5 +1,6 @@
 import "server-only";
 
+import nodemailer from "nodemailer";
 import type { CheckoutDetails, CustomOrder } from "@/types";
 import { createGuestTrackingUrl } from "@/lib/guest-order-tracking";
 
@@ -24,25 +25,26 @@ async function sendEmail(
   recipient: string,
   subject: string,
   text: string,
-  idempotencyKey: string,
+  html?: string,
 ): Promise<void> {
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${requiredEnv("RESEND_API_KEY")}`,
-      "Content-Type": "application/json",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: JSON.stringify({
-      from: requiredEnv("RESEND_FROM_EMAIL"),
-      to: [recipient],
-      subject,
-      text,
-    }),
+  const user = requiredEnv("GMAIL_SMTP_USER");
+  const password = requiredEnv("GMAIL_APP_PASSWORD").replace(/\s+/g, "");
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: { user, pass: password },
   });
-
-  if (!response.ok) {
-    throw new Error(`Resend email request failed with status ${response.status}.`);
+  const result = await transporter.sendMail({
+    from: `Gallery of Arts <${user}>`,
+    to: recipient,
+    replyTo: user,
+    subject,
+    text,
+    ...(html ? { html } : {}),
+  });
+  if (result.accepted.length === 0) {
+    throw new Error(`Gmail SMTP did not accept the email for ${recipient}.`);
   }
 }
 
@@ -59,12 +61,54 @@ function orderItemsText(items: StoreOrderEmail["items"]): string {
     .join("\n");
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function paidOrderHtml(order: StoreOrderEmail, items: string, trackingUrl: string): string {
+  const trackingSection = trackingUrl
+    ? `<p style="margin:28px 0">
+        <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;padding:13px 22px;background:#a14d68;color:#fff;text-decoration:none;border-radius:24px">View your order</a>
+      </p>
+      <p style="font-size:13px;color:#76666c">If the button doesn’t work, open this link:<br><a href="${escapeHtml(trackingUrl)}">${escapeHtml(trackingUrl)}</a></p>`
+    : "";
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:32px 16px;background:#f8f4f0;font-family:Arial,sans-serif;color:#49333c">
+    <div style="max-width:600px;margin:0 auto;padding:32px;background:#fff;border:1px solid #eadfe2;border-radius:16px">
+      <p style="margin:0 0 20px;color:#a14d68;font-size:13px;letter-spacing:2px">GALLERY OF ARTS</p>
+      <h1 style="margin:0 0 16px;font-size:26px">Your order is confirmed</h1>
+      <p>Hi ${escapeHtml(order.customer.name)},</p>
+      <p>Thank you for your payment. We’ve received your order.</p>
+      <p><strong>Order reference:</strong> ${escapeHtml(order.id)}</p>
+      <h2 style="margin:28px 0 12px;font-size:18px">Order summary</h2>
+      <div style="padding:16px;background:#f8f4f0;border-radius:10px;white-space:pre-line">${escapeHtml(items)}</div>
+      <p style="margin:20px 0 4px">Subtotal: ${escapeHtml(formatPrice(order.subtotal))}</p>
+      <p style="margin:4px 0">Shipping: ${escapeHtml(formatPrice(order.shipping))}</p>
+      <p style="margin:8px 0;font-size:18px"><strong>Total: ${escapeHtml(formatPrice(order.total))}</strong></p>
+      <p style="margin:4px 0">Payment method: ${escapeHtml(order.paymentMethod || "Not recorded")}</p>
+      ${trackingSection}
+      <p style="margin-top:28px">Thank you for supporting handmade art!</p>
+      <p>Gallery of Arts</p>
+    </div>
+  </body>
+</html>`;
+}
+
 export async function sendPaidStoreOrderEmails(order: StoreOrderEmail): Promise<void> {
   const ownerEmail = requiredEnv("ORDER_NOTIFICATION_EMAIL");
   const items = orderItemsText(order.items);
   const guestTrackingUrl = order.userId
     ? ""
     : createGuestTrackingUrl(order.id, order.customer.email);
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  const accountTrackingUrl = siteUrl ? new URL("/account", siteUrl).toString() : "";
+  const trackingUrl = guestTrackingUrl || accountTrackingUrl;
   const address = [
     order.customer.address,
     order.customer.city,
@@ -92,7 +136,6 @@ export async function sendPaidStoreOrderEmails(order: StoreOrderEmail): Promise<
         `Total: ${formatPrice(order.total)}`,
         `Payment method: ${order.paymentMethod || "Not recorded"}`,
       ].join("\n"),
-      `store-paid-${order.id}-owner`,
     ),
     sendEmail(
       order.customer.email,
@@ -114,7 +157,7 @@ export async function sendPaidStoreOrderEmails(order: StoreOrderEmail): Promise<
           ? [`Track your order securely: ${guestTrackingUrl}`]
           : ["We’ll be in touch if we need anything else."]),
       ].join("\n"),
-      `store-paid-${order.id}-customer`,
+      paidOrderHtml(order, items, trackingUrl),
     ),
   ]);
 }
@@ -144,7 +187,6 @@ export async function sendCustomOrderEmails(
       ownerEmail,
       `New custom order request: ${id}`,
       `A new custom order request was submitted.\n\n${summary}`,
-      `custom-order-${id}-owner`,
     ),
     sendEmail(
       order.email,
@@ -156,7 +198,6 @@ export async function sendCustomOrderEmails(
         "",
         summary,
       ].join("\n"),
-      `custom-order-${id}-customer`,
     ),
   ]);
 }
