@@ -77,6 +77,8 @@ export default function CheckoutPage() {
   const { items, lines, subtotal, shipping, total, clear, productsLoading, productsError, refreshProducts, shippingSettings, shippingSettingsLoading, shippingSettingsError: shippingLoadError, refreshShippingSettings } = useCart();
   const [customer, setCustomer] =
     useState<CheckoutDetails>(initialDetails);
+  const [checkoutSessionStatus, setCheckoutSessionStatus] =
+    useState<"loading" | "guest" | "authenticated">("loading");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [paymentScriptReady, setPaymentScriptReady] = useState(false);
@@ -96,10 +98,13 @@ export default function CheckoutPage() {
     void fetch("/api/auth/session", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Could not verify your account.");
-        return response.json() as Promise<{ name?: unknown; email?: unknown }>;
+        return response.json() as Promise<{ userId?: unknown; name?: unknown; email?: unknown }>;
       })
       .then((session) => {
         if (!active) return;
+        const authenticated = typeof session.userId === "string" && session.userId.length > 0;
+        setCheckoutSessionStatus(authenticated ? "authenticated" : "guest");
+        if (!authenticated) return;
         const email = session.email;
         if (typeof email !== "string" || !email) return;
         setCustomer((current) => ({
@@ -461,11 +466,13 @@ export default function CheckoutPage() {
         </p>
         </ScrollReveal>
 
-        <p className="mt-6 rounded-xl border border-gallery-border bg-white p-4 text-sm text-muted">
-          You can check out as a guest.{" "}
-          <Link href="/login?redirect=%2Fcheckout" className="font-semibold text-primary underline">Sign in</Link>
-          {" "}if you want your order saved to your account. Guest orders receive a secure tracking link by email.
-        </p>
+        {checkoutSessionStatus === "guest" && (
+          <p className="mt-6 rounded-xl border border-gallery-border bg-white p-4 text-sm text-muted">
+            You can check out as a guest.{" "}
+            <Link href="/login?redirect=%2Fcheckout" className="font-semibold text-primary underline">Sign in</Link>
+            {" "}if you want your order saved to your account. Guest orders receive a secure tracking link by email.
+          </p>
+        )}
 
         <ScrollReveal delay={0.08}>
         <form
