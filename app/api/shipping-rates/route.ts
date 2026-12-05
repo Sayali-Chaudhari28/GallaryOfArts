@@ -8,12 +8,20 @@ import {
   isShiprocketEnabled,
   packProducts,
   ProductPackageDetailsError,
+  ShiprocketAuthenticationError,
   ShippingInputError,
 } from "@/lib/shiprocket";
 
 export const runtime = "nodejs";
 
 type RequestedItem = { productId: string; quantity: number };
+
+export async function GET() {
+  return NextResponse.json(
+    { enabled: isShiprocketEnabled() },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -74,12 +82,15 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Shiprocket rate lookup failed:", error);
-    const message = error instanceof ProductPackageDetailsError
-      ? "Live delivery rates are unavailable for one or more items. Please contact the shop."
-      : error instanceof Error ? error.message : "Unable to load delivery rates.";
+    const authenticationFailed = error instanceof ShiprocketAuthenticationError;
+    const message = authenticationFailed
+      ? "Live delivery rates are temporarily unavailable. Please contact the shop for help."
+      : error instanceof ProductPackageDetailsError
+        ? "Live delivery rates are unavailable for one or more items. Please contact the shop."
+        : error instanceof Error ? error.message : "Unable to load delivery rates.";
     return NextResponse.json(
-      { enabled: true, message },
-      { status: error instanceof ShippingInputError ? 422 : 502 },
+      { enabled: true, message, retryable: !authenticationFailed },
+      { status: authenticationFailed ? 503 : error instanceof ShippingInputError ? 422 : 502 },
     );
   }
 }

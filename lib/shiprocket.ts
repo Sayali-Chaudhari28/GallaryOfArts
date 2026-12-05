@@ -5,9 +5,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const API_BASE = "https://apiv2.shiprocket.in/v1/external";
 const TOKEN_LIFETIME_MS = 9 * 24 * 60 * 60 * 1000;
 const QUOTE_LIFETIME_MS = 15 * 60 * 1000;
+const AUTH_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
+const TRANSIENT_AUTH_COOLDOWN_MS = 60 * 1000;
 
 type ShiprocketToken = { value: string; expiresAt: number };
 let cachedToken: ShiprocketToken | null = null;
+let pendingTokenRequest: Promise<string> | null = null;
+let authRetryAt = 0;
 
 export class ShippingInputError extends Error {}
 
@@ -16,6 +20,13 @@ export class ProductPackageDetailsError extends ShippingInputError {}
 export class ShiprocketRequestError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
+  }
+}
+
+export class ShiprocketAuthenticationError extends Error {
+  constructor(readonly retryAt: number, cause?: unknown) {
+    super("Shiprocket authentication is temporarily unavailable.", { cause });
+    this.name = "ShiprocketAuthenticationError";
   }
 }
 
@@ -82,22 +93,44 @@ async function responseJson(response: Response): Promise<Record<string, unknown>
   return body;
 }
 
+async function requestAccessToken() {
+  const { email, password } = requireShiprocketConfiguration();
+  try {
+    const response = await fetch(`${API_BASE}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const result = await responseJson(response);
+    if (typeof result.token !== "string" || !result.token) {
+      throw new Error("Shiprocket did not return an authentication token.");
+    }
+    cachedToken = { value: result.token, expiresAt: Date.now() + TOKEN_LIFETIME_MS };
+    authRetryAt = 0;
+    return result.token;
+  } catch (cause) {
+    const credentialRejected = cause instanceof ShiprocketRequestError
+      && cause.status >= 400
+      && cause.status < 500;
+    authRetryAt = Date.now() + (credentialRejected ? AUTH_FAILURE_COOLDOWN_MS : TRANSIENT_AUTH_COOLDOWN_MS);
+    throw new ShiprocketAuthenticationError(authRetryAt, cause);
+  }
+}
+
 async function getAccessToken() {
   if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
-  const { email, password } = requireShiprocketConfiguration();
-  const response = await fetch(`${API_BASE}/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-    cache: "no-store",
-    signal: AbortSignal.timeout(15_000),
-  });
-  const result = await responseJson(response);
-  if (typeof result.token !== "string" || !result.token) {
-    throw new Error("Shiprocket did not return an authentication token.");
+  if (Date.now() < authRetryAt) throw new ShiprocketAuthenticationError(authRetryAt);
+  if (pendingTokenRequest) return pendingTokenRequest;
+
+  const request = requestAccessToken();
+  pendingTokenRequest = request;
+  try {
+    return await request;
+  } finally {
+    if (pendingTokenRequest === request) pendingTokenRequest = null;
   }
-  cachedToken = { value: result.token, expiresAt: Date.now() + TOKEN_LIFETIME_MS };
-  return result.token;
 }
 
 export async function shiprocketRequest(path: string, init: RequestInit = {}) {

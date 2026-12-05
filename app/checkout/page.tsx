@@ -20,6 +20,8 @@ type LiveRate = {
 };
 
 type PincodeValidation = "idle" | "checking" | "valid" | "invalid" | "error";
+type ShippingRateMode = "initializing" | "waiting" | "legacy" | "loading" | "live" | "error";
+type ShiprocketMode = "loading" | "enabled" | "disabled" | "error" | "auth-error";
 
 type RazorpaySuccess = {
   razorpay_order_id: string;
@@ -83,15 +85,21 @@ export default function CheckoutPage() {
   const [error, setError] = useState("");
   const [paymentScriptReady, setPaymentScriptReady] = useState(false);
   const [paymentScriptFailed, setPaymentScriptFailed] = useState(false);
-  const [shippingRateMode, setShippingRateMode] = useState<"legacy" | "loading" | "live" | "error">("legacy");
+  const [shippingRateMode, setShippingRateMode] = useState<ShippingRateMode>("initializing");
+  const [shiprocketMode, setShiprocketMode] = useState<ShiprocketMode>("loading");
   const [shippingRates, setShippingRates] = useState<LiveRate[]>([]);
   const [selectedShippingQuote, setSelectedShippingQuote] = useState("");
-  const [shippingRateError, setShippingRateError] = useState("");
+  const [shippingRateRetryable, setShippingRateRetryable] = useState(true);
   const [shippingRateRetry, setShippingRateRetry] = useState(0);
+  const [shippingConfigRetry, setShippingConfigRetry] = useState(0);
   const [pincodeValidation, setPincodeValidation] = useState<PincodeValidation>("idle");
   const idempotencyKey = useRef<string | null>(null);
   const paymentVerificationStarted = useRef(false);
   const shippingItemsKey = items.map((item) => `${item.productId}:${item.quantity}`).sort().join("|");
+  const selectedShippingRate = shippingRates.find((rate) => rate.quote === selectedShippingQuote);
+  const payableTotal = shippingRateMode === "live"
+    ? selectedShippingRate ? subtotal + selectedShippingRate.amount : null
+    : shippingRateMode === "legacy" ? total : null;
 
   useEffect(() => {
     let active = true;
@@ -160,18 +168,56 @@ export default function CheckoutPage() {
   }, [customer.pincode]);
 
   useEffect(() => {
-    if (!/^\d{6}$/.test(customer.pincode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) || items.length === 0) {
+    let active = true;
+    setShiprocketMode("loading");
+    void fetch("/api/shipping-rates", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load delivery settings.");
+        return response.json() as Promise<{ enabled?: unknown }>;
+      })
+      .then((data) => {
+        if (!active) return;
+        if (typeof data.enabled !== "boolean") throw new Error("Invalid delivery settings response.");
+        setShiprocketMode(data.enabled ? "enabled" : "disabled");
+      })
+      .catch((cause) => {
+        if (!active) return;
+        console.error("Could not load delivery settings:", cause);
+        setShiprocketMode("error");
+      });
+
+    return () => { active = false; };
+  }, [shippingConfigRetry]);
+
+  useEffect(() => {
+    if (shiprocketMode === "loading") {
+      setShippingRateMode("initializing");
+      return;
+    }
+    if (shiprocketMode === "error" || shiprocketMode === "auth-error") {
+      setShippingRateMode("error");
+      setShippingRateRetryable(shiprocketMode === "error");
+      setShippingRates([]);
+      setSelectedShippingQuote("");
+      return;
+    }
+    if (shiprocketMode === "disabled") {
       setShippingRateMode("legacy");
       setShippingRates([]);
       setSelectedShippingQuote("");
-      setShippingRateError("");
+      return;
+    }
+    if (!/^\d{6}$/.test(customer.pincode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) || items.length === 0) {
+      setShippingRateMode("waiting");
+      setShippingRates([]);
+      setSelectedShippingQuote("");
       return;
     }
 
     let active = true;
     const requestItems = items.map(({ productId, quantity }) => ({ productId, quantity }));
     setShippingRateMode("loading");
-    setShippingRateError("");
+    setShippingRateRetryable(true);
     const timer = window.setTimeout(() => {
       void fetch("/api/shipping-rates", {
         method: "POST",
@@ -180,8 +226,19 @@ export default function CheckoutPage() {
         cache: "no-store",
       })
         .then(async (response) => {
-          const data = await response.json() as { enabled?: boolean; rates?: LiveRate[]; message?: string };
-          if (!response.ok) throw new Error(data.message || "Could not load live delivery rates.");
+          const data = await response.json() as {
+            enabled?: boolean;
+            rates?: LiveRate[];
+            message?: string;
+            retryable?: unknown;
+          };
+          if (!response.ok) {
+            if (data.retryable === false && active) {
+              setShippingRateRetryable(false);
+              setShiprocketMode("auth-error");
+            }
+            throw new Error(data.message || "Could not load live delivery rates.");
+          }
           return data;
         })
         .then((data) => {
@@ -200,10 +257,10 @@ export default function CheckoutPage() {
         })
         .catch((cause) => {
           if (!active) return;
+          console.error("Could not load live delivery rates:", cause);
           setShippingRateMode("error");
           setShippingRates([]);
           setSelectedShippingQuote("");
-          setShippingRateError(cause instanceof Error ? cause.message : "Could not load live delivery rates.");
         });
     }, 350);
 
@@ -211,7 +268,7 @@ export default function CheckoutPage() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [customer.pincode, customer.email, shippingItemsKey, items, shippingRateRetry]);
+  }, [customer.pincode, customer.email, shippingItemsKey, items, shiprocketMode, shippingRateRetry]);
 
   useEffect(() => {
     if (paymentScriptReady || paymentScriptFailed) return;
@@ -249,10 +306,13 @@ export default function CheckoutPage() {
     if (field === "pincode") {
       setPincodeValidation("idle");
       setError("");
-      setShippingRateMode(/^\d{6}$/.test(value) ? "loading" : "legacy");
+      setShippingRateMode(
+        shiprocketMode === "enabled"
+          ? "waiting"
+          : shiprocketMode === "disabled" ? "legacy" : "initializing",
+      );
       setShippingRates([]);
       setSelectedShippingQuote("");
-      setShippingRateError("");
     }
   }
 
@@ -286,12 +346,12 @@ export default function CheckoutPage() {
       return;
     }
 
-    if (shippingRateMode === "loading") {
-      setError("Delivery rates are still loading. Please wait a moment.");
+    if (shippingRateMode === "initializing" || shippingRateMode === "waiting" || shippingRateMode === "loading") {
+      setError("Enter your delivery PIN code to calculate shipping.");
       return;
     }
     if (shippingRateMode === "error") {
-      setError(shippingRateError || "Live delivery rates could not be loaded. Retry before placing your order.");
+      setError("Delivery rates are temporarily unavailable. Please retry.");
       return;
     }
     if (shippingRateMode === "live" && !shippingRates.some((rate) => rate.quote === selectedShippingQuote)) {
@@ -650,31 +710,39 @@ export default function CheckoutPage() {
                 </div>
               ) : (
                 <div className="flex justify-between">
-                  <span>Shipping{shippingRateMode === "loading" ? " · loading live rates…" : ""}</span>
-                  <span>{shippingRateMode === "loading"
-                    ? "Loading…"
-                    : shippingRateMode === "error"
-                      ? "Unavailable"
-                      : shippingSettingsLoading ? "Loading…" : shipping === null ? "Unavailable" : shipping > 0 ? formatPrice(shipping) : "Free"}</span>
+                  <span>Shipping</span>
+                  <span>{shippingRateMode === "initializing" || shippingRateMode === "loading"
+                    ? "Calculating…"
+                    : shippingRateMode === "waiting"
+                      ? "Enter PIN code"
+                      : shippingRateMode === "error"
+                        ? "Unavailable"
+                        : shippingSettingsLoading ? "Loading…" : shipping === null ? "Unavailable" : shipping > 0 ? formatPrice(shipping) : "Free"}</span>
                 </div>
               )}
-              {shippingRateMode === "loading" && <p role="status" className="text-xs text-muted">Checking Shiprocket courier availability for this PIN code…</p>}
               {shippingRateMode === "error" && (
                 <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">
-                  {shippingRateError}{" "}
-                  <button type="button" onClick={() => setShippingRateRetry((current) => current + 1)} className="font-semibold underline">Retry</button>
+                  {shippingRateRetryable
+                    ? <>Delivery rate unavailable. Please try again.{" "}
+                      <button
+                        type="button"
+                        onClick={() => shiprocketMode === "error"
+                          ? setShippingConfigRetry((current) => current + 1)
+                          : setShippingRateRetry((current) => current + 1)}
+                        className="font-semibold underline"
+                      >
+                        Retry
+                      </button>
+                    </>
+                    : "Delivery rates are temporarily unavailable. Please contact the shop for help."}
                 </p>
               )}
               {shippingRateMode === "legacy" && shippingSettings?.freeShippingEnabled && <p className="text-right text-xs text-gray-500">Free shipping on orders of {formatPrice(shippingSettings.freeShippingThreshold)} or more.</p>}
-              {shippingRateMode === "legacy" && shippingLoadError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{shippingLoadError} <button type="button" onClick={() => void refreshShippingSettings()} className="font-semibold underline">Retry</button></p>}
+              {shippingRateMode === "legacy" && shippingLoadError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">Shipping is temporarily unavailable. <button type="button" onClick={() => void refreshShippingSettings()} className="font-semibold underline">Retry</button></p>}
 
               <div className="flex justify-between border-t border-gallery-border pt-4 text-lg font-semibold text-ink">
                 <span>Total</span>
-                <span>{shippingRateMode === "live"
-                  ? formatPrice(subtotal + (shippingRates.find((rate) => rate.quote === selectedShippingQuote)?.amount || 0))
-                  : shippingRateMode === "loading" || shippingRateMode === "error"
-                    ? "—"
-                    : total === null ? "—" : formatPrice(total)}</span>
+                <span>{payableTotal === null ? "—" : formatPrice(payableTotal)}</span>
               </div>
             </div>
 
@@ -698,10 +766,10 @@ export default function CheckoutPage() {
             <button
               type="submit"
               aria-busy={loading}
-              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingSettingsLoading || !!shippingLoadError || shipping === null)}
+              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "initializing" || shippingRateMode === "waiting" || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingSettingsLoading || !!shippingLoadError || shipping === null)}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Opening secure checkout..." : paymentScriptReady ? `Pay securely · ${shippingRateMode === "live" ? formatPrice(subtotal + (shippingRates.find((rate) => rate.quote === selectedShippingQuote)?.amount || 0)) : total === null ? "" : formatPrice(total)}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
+              {loading ? "Opening secure checkout..." : paymentScriptReady ? `Pay securely${payableTotal === null ? "" : ` · ${formatPrice(payableTotal)}`}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">
