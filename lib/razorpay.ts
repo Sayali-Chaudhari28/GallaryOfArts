@@ -1,5 +1,3 @@
-import "server-only";
-
 type RazorpayOrder = {
   id: string;
   amount: number;

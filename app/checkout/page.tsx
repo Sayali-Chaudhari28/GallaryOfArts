@@ -90,7 +90,6 @@ export default function CheckoutPage() {
   const [shippingRates, setShippingRates] = useState<LiveRate[]>([]);
   const [selectedShippingQuote, setSelectedShippingQuote] = useState("");
   const [shippingRateRetryable, setShippingRateRetryable] = useState(true);
-  const [shippingRateRetry, setShippingRateRetry] = useState(0);
   const [shippingConfigRetry, setShippingConfigRetry] = useState(0);
   const [pincodeValidation, setPincodeValidation] = useState<PincodeValidation>("idle");
   const idempotencyKey = useRef<string | null>(null);
@@ -192,83 +191,18 @@ export default function CheckoutPage() {
   useEffect(() => {
     if (shiprocketMode === "loading") {
       setShippingRateMode("initializing");
-      return;
-    }
-    if (shiprocketMode === "error" || shiprocketMode === "auth-error") {
+    } else if (shiprocketMode === "error" || shiprocketMode === "auth-error") {
       setShippingRateMode("error");
       setShippingRateRetryable(shiprocketMode === "error");
-      setShippingRates([]);
-      setSelectedShippingQuote("");
-      return;
-    }
-    if (shiprocketMode === "disabled") {
+    } else if (shiprocketMode === "disabled") {
       setShippingRateMode("legacy");
-      setShippingRates([]);
-      setSelectedShippingQuote("");
-      return;
-    }
-    if (!/^\d{6}$/.test(customer.pincode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) || items.length === 0) {
+    } else {
       setShippingRateMode("waiting");
-      setShippingRates([]);
-      setSelectedShippingQuote("");
-      return;
     }
 
-    let active = true;
-    const requestItems = items.map(({ productId, quantity }) => ({ productId, quantity }));
-    setShippingRateMode("loading");
-    setShippingRateRetryable(true);
-    const timer = window.setTimeout(() => {
-      void fetch("/api/shipping-rates", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pincode: customer.pincode, email: customer.email, items: requestItems }),
-        cache: "no-store",
-      })
-        .then(async (response) => {
-          const data = await response.json() as {
-            enabled?: boolean;
-            rates?: LiveRate[];
-            message?: string;
-            retryable?: unknown;
-          };
-          if (!response.ok) {
-            if (data.retryable === false && active) {
-              setShippingRateRetryable(false);
-              setShiprocketMode("auth-error");
-            }
-            throw new Error(data.message || "Could not load live delivery rates.");
-          }
-          return data;
-        })
-        .then((data) => {
-          if (!active) return;
-          if (!data.enabled) {
-            setShippingRateMode("legacy");
-            setShippingRates([]);
-            setSelectedShippingQuote("");
-            return;
-          }
-          const rates = Array.isArray(data.rates) ? data.rates : [];
-          if (rates.length === 0) throw new Error("No live courier rates are available for this address.");
-          setShippingRates(rates);
-          setSelectedShippingQuote(rates[0].quote);
-          setShippingRateMode("live");
-        })
-        .catch((cause) => {
-          if (!active) return;
-          console.error("Could not load live delivery rates:", cause);
-          setShippingRateMode("error");
-          setShippingRates([]);
-          setSelectedShippingQuote("");
-        });
-    }, 350);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [customer.pincode, customer.email, shippingItemsKey, items, shiprocketMode, shippingRateRetry]);
+    setShippingRates([]);
+    setSelectedShippingQuote("");
+  }, [customer.pincode, customer.email, shippingItemsKey, shiprocketMode]);
 
   useEffect(() => {
     if (paymentScriptReady || paymentScriptFailed) return;
@@ -347,7 +281,57 @@ export default function CheckoutPage() {
     }
 
     if (shippingRateMode === "initializing" || shippingRateMode === "waiting" || shippingRateMode === "loading") {
-      setError("Enter your delivery PIN code to calculate shipping.");
+      if (shippingRateMode !== "waiting" || shiprocketMode !== "enabled") {
+        setError("Delivery calculation is not ready yet. Please try again in a moment.");
+        return;
+      }
+
+      setLoading(true);
+      setShippingRateMode("loading");
+      setShippingRateRetryable(true);
+      try {
+        const response = await fetch("/api/shipping-rates", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pincode: customer.pincode,
+            email: customer.email,
+            items: items.map(({ productId, quantity }) => ({ productId, quantity })),
+          }),
+          cache: "no-store",
+        });
+        const data = await response.json() as {
+          enabled?: unknown;
+          rates?: LiveRate[];
+          message?: string;
+          retryable?: unknown;
+        };
+        if (!response.ok) {
+          if (data.retryable === false) {
+            setShippingRateRetryable(false);
+            setShiprocketMode("auth-error");
+          }
+          throw new Error(typeof data.message === "string" ? data.message : "Could not load live delivery rates.");
+        }
+        if (data.enabled !== true) {
+          setShiprocketMode("disabled");
+          setShippingRateMode("legacy");
+          return;
+        }
+        if (!Array.isArray(data.rates) || data.rates.length === 0) {
+          throw new Error("No live delivery rates were returned.");
+        }
+        setShippingRates(data.rates);
+        setSelectedShippingQuote(data.rates[0].quote);
+        setShippingRateMode("live");
+      } catch (cause) {
+        console.error("Could not load live delivery rates:", cause);
+        setShippingRateMode("error");
+        setShippingRates([]);
+        setSelectedShippingQuote("");
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     if (shippingRateMode === "error") {
@@ -695,6 +679,9 @@ export default function CheckoutPage() {
               {shippingRateMode === "live" ? (
                 <div className="space-y-2 border-t border-gallery-border pt-4">
                   <label htmlFor="shipping-courier" className="block text-sm font-medium">Live delivery options</label>
+                  <p className="text-xs text-muted">
+                    Review the courier and updated total, then continue to payment to confirm.
+                  </p>
                   <select
                     id="shipping-courier"
                     value={selectedShippingQuote}
@@ -714,7 +701,7 @@ export default function CheckoutPage() {
                   <span>{shippingRateMode === "initializing" || shippingRateMode === "loading"
                     ? "Calculating…"
                     : shippingRateMode === "waiting"
-                      ? "Enter PIN code"
+                      ? /^\d{6}$/.test(customer.pincode) ? "Shown before payment" : "Enter PIN code"
                       : shippingRateMode === "error"
                         ? "Unavailable"
                         : shippingSettingsLoading ? "Loading…" : shipping === null ? "Unavailable" : shipping > 0 ? formatPrice(shipping) : "Free"}</span>
@@ -726,9 +713,14 @@ export default function CheckoutPage() {
                     ? <>Delivery rate unavailable. Please try again.{" "}
                       <button
                         type="button"
-                        onClick={() => shiprocketMode === "error"
-                          ? setShippingConfigRetry((current) => current + 1)
-                          : setShippingRateRetry((current) => current + 1)}
+                        onClick={() => {
+                          if (shiprocketMode === "error") {
+                            setShippingConfigRetry((current) => current + 1);
+                          } else {
+                            setShippingRateMode("waiting");
+                            setError("");
+                          }
+                        }}
                         className="font-semibold underline"
                       >
                         Retry
@@ -766,10 +758,18 @@ export default function CheckoutPage() {
             <button
               type="submit"
               aria-busy={loading}
-              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "initializing" || shippingRateMode === "waiting" || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingSettingsLoading || !!shippingLoadError || shipping === null)}
+              disabled={loading || !paymentScriptReady || productsLoading || !!productsError || lines.length !== items.length || shippingRateMode === "initializing" || shippingRateMode === "loading" || shippingRateMode === "error" || (shippingRateMode === "live" ? !selectedShippingQuote : shippingRateMode === "legacy" && (shippingSettingsLoading || !!shippingLoadError || shipping === null))}
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? "Opening secure checkout..." : paymentScriptReady ? `Pay securely${payableTotal === null ? "" : ` · ${formatPrice(payableTotal)}`}` : paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."}
+              {loading
+                ? shippingRateMode === "loading" ? "Calculating delivery..." : "Opening secure checkout..."
+                : !paymentScriptReady
+                  ? paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."
+                  : shiprocketMode === "enabled" && shippingRateMode === "waiting"
+                    ? "Calculate shipping"
+                    : shippingRateMode === "live"
+                      ? `Continue to payment · ${payableTotal === null ? "" : formatPrice(payableTotal)}`
+                      : `Pay securely${payableTotal === null ? "" : ` · ${formatPrice(payableTotal)}`}`}
             </button>
 
             <p className="mt-5 text-xs leading-5 text-gray-500">

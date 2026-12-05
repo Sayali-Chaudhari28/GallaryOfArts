@@ -203,7 +203,15 @@ export async function getCourierRates(pincode: string, parcel: Parcel): Promise<
   const data = isRecord(response.data) ? response.data : {};
   const rawCouriers = data.available_courier_companies;
   if (!Array.isArray(rawCouriers)) {
-    throw new Error("Shiprocket did not return available courier rates for this address.");
+    const providerMessage = [response.message, data.message, response.error, data.error]
+      .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+    const responseFields = Object.keys(response).slice(0, 12).join(", ") || "none";
+    const dataFields = Object.keys(data).slice(0, 12).join(", ") || "none";
+    throw new Error(
+      providerMessage
+        ? `Shiprocket serviceability response: ${providerMessage.slice(0, 240)}`
+        : `Shiprocket serviceability response did not include courier rates (response fields: ${responseFields}; data fields: ${dataFields}).`,
+    );
   }
 
   const rates = rawCouriers.flatMap((raw): CourierRate[] => {
