@@ -676,35 +676,18 @@ export default function CheckoutPage() {
                 <span>{formatPrice(subtotal)}</span>
               </div>
 
-              {shippingRateMode === "live" ? (
+              {shippingRateMode === "live" && (
                 <div className="space-y-2 border-t border-gallery-border pt-4">
-                  <label htmlFor="shipping-courier" className="block text-sm font-medium">Live delivery options</label>
+                  <p className="block text-sm font-medium">Lowest-cost delivery</p>
                   <p className="text-xs text-muted">
-                    Review the courier and updated total, then continue to payment to confirm.
+                    We selected the lowest available delivery charge.
                   </p>
-                  <select
-                    id="shipping-courier"
-                    value={selectedShippingQuote}
-                    onChange={(event) => setSelectedShippingQuote(event.target.value)}
-                    className="w-full rounded-xl border border-gallery-border bg-soft-cream px-3 py-3 text-sm text-ink"
-                  >
-                    {shippingRates.map((rate) => (
-                      <option key={rate.quote} value={rate.quote}>
-                        {rate.courierName} · {formatPrice(rate.amount)}{rate.estimatedDelivery ? ` · ${rate.estimatedDelivery}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="flex justify-between">
-                  <span>Shipping</span>
-                  <span>{shippingRateMode === "initializing" || shippingRateMode === "loading"
-                    ? "Calculating…"
-                    : shippingRateMode === "waiting"
-                      ? /^\d{6}$/.test(customer.pincode) ? "Shown before payment" : "Enter PIN code"
-                      : shippingRateMode === "error"
-                        ? "Unavailable"
-                        : shippingSettingsLoading ? "Loading…" : shipping === null ? "Unavailable" : shipping > 0 ? formatPrice(shipping) : "Free"}</span>
+                  {selectedShippingRate && (
+                    <p className="rounded-xl border border-gallery-border bg-soft-cream px-3 py-3 text-sm text-ink">
+                      {selectedShippingRate.courierName} · {formatPrice(selectedShippingRate.amount)}
+                      {selectedShippingRate.estimatedDelivery ? ` · ${selectedShippingRate.estimatedDelivery}` : ""}
+                    </p>
+                  )}
                 </div>
               )}
               {shippingRateMode === "error" && (
@@ -762,11 +745,11 @@ export default function CheckoutPage() {
               className="mt-7 w-full rounded-full bg-primary py-4 font-medium text-white transition hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading
-                ? shippingRateMode === "loading" ? "Calculating delivery..." : "Opening secure checkout..."
+                ? shippingRateMode === "loading" ? "Checking delivery..." : "Opening secure checkout..."
                 : !paymentScriptReady
                   ? paymentScriptFailed ? "Checkout unavailable — refresh page" : "Loading secure checkout..."
                   : shiprocketMode === "enabled" && shippingRateMode === "waiting"
-                    ? "Calculate shipping"
+                    ? "Checkout"
                     : shippingRateMode === "live"
                       ? `Continue to payment · ${payableTotal === null ? "" : formatPrice(payableTotal)}`
                       : `Pay securely${payableTotal === null ? "" : ` · ${formatPrice(payableTotal)}`}`}

@@ -70,7 +70,6 @@ export default function CartPage() {
               {shippingSettingsError && <p role="alert" className="mt-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{shippingSettingsError} <button type="button" onClick={() => void refreshShippingSettings()} className="font-semibold underline">Retry</button></p>}
               <div className="mt-6 space-y-4">
                 <div className="flex justify-between"><span>Subtotal</span><span>{formatPrice(subtotal)}</span></div>
-                <div className="flex justify-between"><span>Shipping</span><span>{shippingSettingsLoading ? "Loading…" : shipping === null ? "Unavailable" : shipping > 0 ? formatPrice(shipping) : "Free"}</span></div>
                 {shippingSettings?.freeShippingEnabled && <p className="text-right text-xs text-gray-500">Free shipping on orders of {formatPrice(shippingSettings.freeShippingThreshold)} or more.</p>}
                 <div className="flex justify-between border-t border-gallery-border pt-4 text-lg font-semibold"><span>Total</span><span>{total === null ? "—" : formatPrice(total)}</span></div>
               </div>

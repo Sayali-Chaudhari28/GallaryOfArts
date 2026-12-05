@@ -64,21 +64,22 @@ export async function POST(request: Request) {
     const items: RequestedItem[] = [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
     const parcel = packProducts(items, products);
     const rates = await getCourierRates(pincode, parcel);
+    const lowestRate = rates[0];
     return NextResponse.json({
       enabled: true,
-      rates: rates.map((rate) => ({
-        ...rate,
+      rates: [{
+        ...lowestRate,
         quote: createShippingQuote({
           userId: ownerKey,
           pincode,
           items,
           parcel,
-          courierId: rate.courierId,
-          courierName: rate.courierName,
-          amount: rate.amount,
-          estimatedDelivery: rate.estimatedDelivery,
+          courierId: lowestRate.courierId,
+          courierName: lowestRate.courierName,
+          amount: lowestRate.amount,
+          estimatedDelivery: lowestRate.estimatedDelivery,
         }),
-      })),
+      }],
     });
   } catch (error) {
     console.error("Shiprocket rate lookup failed:", error);

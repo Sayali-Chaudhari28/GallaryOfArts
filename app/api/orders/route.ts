@@ -339,9 +339,14 @@ export async function POST(request: Request) {
       verifyPackedParcel(products, quantities, quote);
       try {
         const freshRates = await getCourierRates(customer.pincode, quote.parcel);
-        const selectedRate = freshRates.find((rate) => rate.courierId === quote.courierId);
-        if (!selectedRate || selectedRate.amount !== quote.amount || selectedRate.courierName !== quote.courierName) {
-          throw new OrderError("The courier rate changed. Refresh delivery rates and try again.", 409);
+        const selectedRate = freshRates[0];
+        if (
+          !selectedRate ||
+          selectedRate.courierId !== quote.courierId ||
+          selectedRate.amount !== quote.amount ||
+          selectedRate.courierName !== quote.courierName
+        ) {
+          throw new OrderError("The lowest delivery rate changed. Refresh delivery rates and try again.", 409);
         }
       } catch (error) {
         if (error instanceof OrderError) throw error;
