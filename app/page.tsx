@@ -6,6 +6,7 @@ import CollectionCover from "@/components/collections/CollectionCover";
 import { ProductGrid } from "@/components/products/ProductGrid";
 import { getFeaturedProducts, getPublicCollections } from "@/lib/catalog";
 import { getApprovedSiteReviews } from "@/lib/reviews";
+import { DEFAULT_SOCIAL_LINKS, getSocialLinks } from "@/lib/social-links";
 import type { SiteReview } from "@/lib/reviews";
 import { ScrollReveal } from "@/components/motion/Reveal";
 
@@ -26,16 +27,24 @@ import {
 export const runtime = "nodejs";
 
 export default async function HomePage() {
-  const [productsResult, collectionsResult, reviewsResult] = await Promise.allSettled([
+  const [productsResult, collectionsResult, reviewsResult, socialLinksResult] = await Promise.allSettled([
     getFeaturedProducts(4),
     getPublicCollections(),
     getApprovedSiteReviews(),
+    getSocialLinks(),
   ]);
   const featuredProducts = productsResult.status === "fulfilled" ? productsResult.value : null;
   const collections = collectionsResult.status === "fulfilled"
     ? collectionsResult.value.slice(0, 3)
     : null;
   const reviews: SiteReview[] = reviewsResult.status === "fulfilled" ? reviewsResult.value : [];
+  const socialLinks = socialLinksResult.status === "fulfilled" ? socialLinksResult.value : DEFAULT_SOCIAL_LINKS;
+  if (socialLinksResult.status === "rejected") {
+    console.error(
+      "Could not load homepage social links:",
+      socialLinksResult.reason instanceof Error ? socialLinksResult.reason.name : "UnknownError",
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#FFF9F5]">
@@ -454,7 +463,7 @@ export default async function HomePage() {
 
       {/* YouTube Card */}
       <a
-        href="https://www.youtube.com/@Gallery-of-art-DIY1?sub_confirmation=1"
+        href={socialLinks.youtube}
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Subscribe to Gallery of Arts on YouTube"
@@ -506,7 +515,7 @@ export default async function HomePage() {
 
       {/* Instagram Card */}
       <a
-        href="https://www.instagram.com/reel/DcINNfRq9O4/"
+        href={socialLinks.instagram}
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Follow Gallery of Arts on Instagram"

@@ -10,8 +10,8 @@ export const siteConfig = {
   location: "India",
   email: process.env.NEXT_PUBLIC_EMAIL || "PLACEHOLDER_EMAIL",
   whatsapp: process.env.NEXT_PUBLIC_WHATSAPP_NUMBER || "",
-  instagram: process.env.NEXT_PUBLIC_INSTAGRAM_URL || "PLACEHOLDER_INSTAGRAM",
-  youtube: process.env.NEXT_PUBLIC_YOUTUBE_URL || "PLACEHOLDER_YOUTUBE",
+  instagram: "https://www.instagram.com/gallery_of_a.r.t._?jplx=MXJ1NDhvcnBwcGtjeA%3D%3D&utm_source=qr",
+  youtube: "https://www.youtube.com/@galleryofartsbyhemangi",
   announcement:
     "✨ Handmade with Love | Custom Orders Available | Shop Our Festive Collection ✨",
   shipping: {

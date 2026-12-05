@@ -86,6 +86,19 @@ export default async function AdminDashboardPage() {
               Manage shipping →
             </span>
           </Link>
+
+          <Link
+            href="/admin/social-links"
+            className="rounded-card border border-gallery-border bg-white p-6 shadow-card transition hover:-translate-y-1 hover:border-primary/30 hover:shadow-lg"
+          >
+            <h2 className="font-display text-xl font-medium">Social links</h2>
+            <p className="mt-2 text-sm text-muted">
+              Update the Instagram and YouTube links shown on the homepage.
+            </p>
+            <span className="mt-5 inline-block text-sm font-medium text-primary">
+              Manage social links →
+            </span>
+          </Link>
         </div>
       </div>
     </main>

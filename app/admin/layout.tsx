@@ -27,6 +27,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
             ["Orders", "/admin/orders"],
             ["Reviews", "/admin/reviews"],
             ["Shipping", "/admin/shipping"],
+            ["Social links", "/admin/social-links"],
           ].map(([label, href]) => (
             <Link key={href} href={href} className="shrink-0 rounded-full px-3 py-2 text-sm font-medium text-muted transition hover:bg-soft-pink hover:text-primary">
               {label}
