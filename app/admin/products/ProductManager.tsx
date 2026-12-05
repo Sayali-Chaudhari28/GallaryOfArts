@@ -57,6 +57,11 @@ const emptyForm: ProductForm = {
   heightCm: "",
 };
 
+function hasCompleteShippingPackage(product: Product) {
+  return [product.weightKg, product.lengthCm, product.breadthCm, product.heightCm]
+    .every((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
+}
+
 const shopCategories = [
   "All",
   "Combo",
@@ -585,7 +590,7 @@ export default function ProductManager() {
               </label>
 
               <fieldset className="rounded-xl border border-[#EAE3ED] bg-white p-4 md:col-span-2">
-                <legend className="px-1 text-sm font-semibold">Shipping package (optional until live rates are enabled)</legend>
+                <legend className="px-1 text-sm font-semibold">Shipping package (required for live rates)</legend>
                 <p className="mb-4 text-xs leading-5 text-muted">
                   Enter the packed size and weight of one unit. Weight is in kilograms; dimensions are in centimetres.
                   Live Shiprocket rates require all four values for every cart item.
@@ -931,6 +936,11 @@ export default function ProductManager() {
                           <p className="mt-1 text-xs text-muted">
                             {product.slug}
                           </p>
+                          {product.active && !hasCompleteShippingPackage(product) && (
+                            <p className="mt-1 text-xs font-medium text-amber-700">
+                              Shipping measurements missing
+                            </p>
+                          )}
                         </div>
                       </div>
                     </td>

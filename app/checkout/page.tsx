@@ -19,6 +19,8 @@ type LiveRate = {
   quote: string;
 };
 
+type PincodeValidation = "idle" | "checking" | "valid" | "invalid" | "error";
+
 type RazorpaySuccess = {
   razorpay_order_id: string;
   razorpay_payment_id: string;
@@ -84,6 +86,7 @@ export default function CheckoutPage() {
   const [selectedShippingQuote, setSelectedShippingQuote] = useState("");
   const [shippingRateError, setShippingRateError] = useState("");
   const [shippingRateRetry, setShippingRateRetry] = useState(0);
+  const [pincodeValidation, setPincodeValidation] = useState<PincodeValidation>("idle");
   const idempotencyKey = useRef<string | null>(null);
   const paymentVerificationStarted = useRef(false);
   const shippingItemsKey = items.map((item) => `${item.productId}:${item.quantity}`).sort().join("|");
@@ -112,6 +115,44 @@ export default function CheckoutPage() {
 
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!/^\d{6}$/.test(customer.pincode)) {
+      setPincodeValidation("idle");
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setPincodeValidation("checking");
+      void fetch(`/api/pincode/validate?pincode=${encodeURIComponent(customer.pincode)}`, {
+        signal: controller.signal,
+      })
+        .then(async (response) => {
+          const data = await response.json() as { valid?: unknown; message?: unknown };
+          if (!response.ok) {
+            throw new Error(typeof data.message === "string" ? data.message : "Could not verify this PIN code.");
+          }
+          if (typeof data.valid !== "boolean") throw new Error("Could not verify this PIN code.");
+          return data.valid;
+        })
+        .then((valid) => {
+          if (active) setPincodeValidation(valid ? "valid" : "invalid");
+        })
+        .catch((cause) => {
+          if (!active || controller.signal.aborted) return;
+          console.error("Could not validate checkout PIN code:", cause);
+          setPincodeValidation("error");
+        });
+    }, 300);
+
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [customer.pincode]);
 
   useEffect(() => {
     if (!/^\d{6}$/.test(customer.pincode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) || items.length === 0) {
@@ -201,6 +242,8 @@ export default function CheckoutPage() {
       [field]: value,
     }));
     if (field === "pincode") {
+      setPincodeValidation("idle");
+      setError("");
       setShippingRateMode(/^\d{6}$/.test(value) ? "loading" : "legacy");
       setShippingRates([]);
       setSelectedShippingQuote("");
@@ -222,6 +265,19 @@ export default function CheckoutPage() {
       setError(productsError || (productsLoading
         ? "Product availability is still being checked. Please wait and try again."
         : "One or more products are unavailable. Return to your cart and remove them before checkout."));
+      return;
+    }
+
+    if (!/^\d{6}$/.test(customer.pincode)) {
+      setError("Enter a valid 6-digit delivery PIN code.");
+      return;
+    }
+    if (pincodeValidation === "checking") {
+      setError("PIN code verification is still in progress. Please wait a moment.");
+      return;
+    }
+    if (pincodeValidation === "invalid") {
+      setError("This PIN code was not found. Check it and try again.");
       return;
     }
 
@@ -493,6 +549,23 @@ export default function CheckoutPage() {
                     {field === "address" && (
                       <span className="mt-2 block text-xs text-muted">
                         Include the flat or house number and your area for easier delivery.
+                      </span>
+                    )}
+                    {field === "pincode" && pincodeValidation !== "idle" && (
+                      <span
+                        aria-live="polite"
+                        className={`mt-2 block text-xs ${
+                          pincodeValidation === "invalid" || pincodeValidation === "error"
+                            ? "text-red-700"
+                            : pincodeValidation === "valid"
+                              ? "text-green-700"
+                              : "text-muted"
+                        }`}
+                      >
+                        {pincodeValidation === "checking" && "Checking PIN code…"}
+                        {pincodeValidation === "valid" && "PIN code verified."}
+                        {pincodeValidation === "invalid" && "This PIN code was not found. Check the number."}
+                        {pincodeValidation === "error" && "Could not verify right now. Checkout will retry."}
                       </span>
                     )}
                   </label>

@@ -11,6 +11,8 @@ let cachedToken: ShiprocketToken | null = null;
 
 export class ShippingInputError extends Error {}
 
+export class ProductPackageDetailsError extends ShippingInputError {}
+
 export class ShiprocketRequestError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -133,7 +135,7 @@ export function packProducts(
       typeof unitBreadth !== "number" || !Number.isFinite(unitBreadth) || unitBreadth <= 0 ||
       typeof unitHeight !== "number" || !Number.isFinite(unitHeight) || unitHeight <= 0
     ) {
-      throw new ShippingInputError(`Add package weight and dimensions to "${product.name || "a product"}" before requesting a delivery rate.`);
+      throw new ProductPackageDetailsError(`Add package weight and dimensions to "${product.name || "a product"}" before requesting a delivery rate.`);
     }
     weight += unitWeight * item.quantity;
     length = Math.max(length, unitLength);

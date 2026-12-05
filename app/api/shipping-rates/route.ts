@@ -7,6 +7,7 @@ import {
   getCourierRates,
   isShiprocketEnabled,
   packProducts,
+  ProductPackageDetailsError,
   ShippingInputError,
 } from "@/lib/shiprocket";
 
@@ -72,8 +73,10 @@ export async function POST(request: Request) {
       })),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to load delivery rates.";
     console.error("Shiprocket rate lookup failed:", error);
+    const message = error instanceof ProductPackageDetailsError
+      ? "Live delivery rates are unavailable for one or more items. Please contact the shop."
+      : error instanceof Error ? error.message : "Unable to load delivery rates.";
     return NextResponse.json(
       { enabled: true, message },
       { status: error instanceof ShippingInputError ? 422 : 502 },

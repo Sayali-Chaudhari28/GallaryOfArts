@@ -9,10 +9,12 @@ import { getShippingSettings } from "@/lib/shipping-settings";
 import { createRazorpayOrder, getRazorpayKeyId } from "@/lib/razorpay";
 import { getReservationExpiry, releaseExpiredOrderReservation } from "@/lib/order-reservations";
 import { createGuestTrackingToken } from "@/lib/guest-order-tracking";
+import { IndianPincodeLookupError, isIndianPincodeValid } from "@/lib/indian-pincode";
 import {
   getCourierRates,
   isShiprocketEnabled,
   packProducts,
+  ProductPackageDetailsError,
   readShippingQuote,
   sameParcel,
   sameShippingItems,
@@ -188,6 +190,9 @@ function verifyPackedParcel(
     }
   } catch (error) {
     if (error instanceof OrderError) throw error;
+    if (error instanceof ProductPackageDetailsError) {
+      throw new OrderError("The live delivery quote is no longer available. Please request a new quote.", 409);
+    }
     throw new OrderError(error instanceof Error ? error.message : "Product shipping details are incomplete.", 409);
   }
 }
@@ -287,6 +292,9 @@ export async function POST(request: Request) {
     if (!/^\d{6}$/.test(customer.pincode)) {
       return NextResponse.json({ ok: false, message: "Enter a valid 6-digit delivery PIN code." }, { status: 400 });
     }
+    if (!(await isIndianPincodeValid(customer.pincode))) {
+      throw new OrderError("This PIN code was not found in India Post records. Check it and try again.", 400);
+    }
 
     const quantities = new Map<string, number>();
     for (const raw of body.items) {
@@ -385,6 +393,13 @@ export async function POST(request: Request) {
     return paymentResponse(db, id, owner);
   } catch (error) {
     if (error instanceof OrderError) return NextResponse.json({ ok: false, message: error.message }, { status: error.status });
+    if (error instanceof IndianPincodeLookupError) {
+      console.error("Could not verify the order PIN code:", error);
+      return NextResponse.json(
+        { ok: false, message: "PIN code verification is temporarily unavailable. Please try again." },
+        { status: 503 },
+      );
+    }
     console.error("Create shop order failed:", error);
     return NextResponse.json({ ok: false, message: "Unable to place your order right now. No order was confirmed; please try again." }, { status: 500 });
   }

@@ -47,6 +47,8 @@ Enable 2-Step Verification on the Google account, then create an App Password in
 
 Customers can check out as guests. Guest order confirmations include a signed tracking link sent to the checkout email; keep `AUTH_SECRET` stable so existing links continue to work, and set `NEXT_PUBLIC_SITE_URL` to the deployed HTTPS URL.
 
+Checkout verifies Indian PIN codes against India Post postal records. This confirms that a PIN exists; courier delivery availability is checked separately when live Shiprocket rates are enabled.
+
 ## Shiprocket delivery
 
 Shiprocket integration is off by default, so the existing shipping charges continue to work until the Shiprocket account and pickup location are ready. Before enabling live checkout rates:
