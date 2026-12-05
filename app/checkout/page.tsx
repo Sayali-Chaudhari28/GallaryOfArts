@@ -74,6 +74,19 @@ const initialDetails: CheckoutDetails = {
 };
 const CHECKOUT_KEY_STORAGE = "gallery-checkout-idempotency";
 
+async function hashCheckoutContext(context: {
+  customer: CheckoutDetails;
+  items: Array<{ productId: string; quantity: number }>;
+  shipping: { mode: "live"; pincode: string; courierId: number; courierName: string; amount: number; estimatedDelivery: string }
+    | { mode: "legacy"; amount: number | null };
+}) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(context)),
+  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export default function CheckoutPage() {
   const router = useRouter();
   const { items, lines, subtotal, shipping, total, clear, productsLoading, productsError, refreshProducts, shippingSettings, shippingSettingsLoading, shippingSettingsError: shippingLoadError, refreshShippingSettings } = useCart();
@@ -93,6 +106,7 @@ export default function CheckoutPage() {
   const [shippingConfigRetry, setShippingConfigRetry] = useState(0);
   const [pincodeValidation, setPincodeValidation] = useState<PincodeValidation>("idle");
   const idempotencyKey = useRef<string | null>(null);
+  const idempotencyFingerprint = useRef<string | null>(null);
   const paymentVerificationStarted = useRef(false);
   const shippingItemsKey = items.map((item) => `${item.productId}:${item.quantity}`).sort().join("|");
   const selectedShippingRate = shippingRates.find((rate) => rate.quote === selectedShippingQuote);
@@ -222,6 +236,7 @@ export default function CheckoutPage() {
 
   function clearCheckoutKey() {
     idempotencyKey.current = null;
+    idempotencyFingerprint.current = null;
     try {
       sessionStorage.removeItem(CHECKOUT_KEY_STORAGE);
     } catch {
@@ -350,17 +365,61 @@ export default function CheckoutPage() {
     setLoading(true);
 
     try {
-      let checkoutKey = idempotencyKey.current;
+      const checkoutFingerprint = await hashCheckoutContext({
+        customer: {
+          name: customer.name.trim(),
+          phone: customer.phone.trim(),
+          email: customer.email.trim().toLowerCase(),
+          address: customer.address.trim(),
+          city: customer.city.trim(),
+          state: customer.state.trim(),
+          pincode: customer.pincode.trim(),
+          notes: customer.notes.trim(),
+        },
+        items: items.map(({ productId, quantity }) => ({ productId, quantity }))
+          .sort((first, second) => first.productId.localeCompare(second.productId)),
+        shipping: shippingRateMode === "live" && selectedShippingRate
+          ? {
+            mode: "live",
+            pincode: customer.pincode,
+            courierId: selectedShippingRate.courierId,
+            courierName: selectedShippingRate.courierName,
+            amount: selectedShippingRate.amount,
+            estimatedDelivery: selectedShippingRate.estimatedDelivery,
+          }
+          : { mode: "legacy", amount: shipping },
+      });
+      let checkoutKey = idempotencyFingerprint.current === checkoutFingerprint
+        ? idempotencyKey.current
+        : null;
       if (!checkoutKey) {
         try {
-          checkoutKey = sessionStorage.getItem(CHECKOUT_KEY_STORAGE);
+          const stored = sessionStorage.getItem(CHECKOUT_KEY_STORAGE);
+          if (stored) {
+            const parsed: unknown = JSON.parse(stored);
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              "key" in parsed &&
+              typeof parsed.key === "string" &&
+              /^[a-f0-9-]{36}$/i.test(parsed.key) &&
+              "fingerprint" in parsed &&
+              parsed.fingerprint === checkoutFingerprint
+            ) {
+              checkoutKey = parsed.key;
+            }
+          }
         } catch {
-          // The in-memory key still prevents duplicate submits in this page session.
+          // A fresh in-memory key is used when browser storage is unavailable or outdated.
         }
         checkoutKey ||= crypto.randomUUID();
         idempotencyKey.current = checkoutKey;
+        idempotencyFingerprint.current = checkoutFingerprint;
         try {
-          sessionStorage.setItem(CHECKOUT_KEY_STORAGE, checkoutKey);
+          sessionStorage.setItem(CHECKOUT_KEY_STORAGE, JSON.stringify({
+            key: checkoutKey,
+            fingerprint: checkoutFingerprint,
+          }));
         } catch {
           // Continue with the in-memory key when browser storage is unavailable.
         }
@@ -447,7 +506,7 @@ export default function CheckoutPage() {
       });
       checkout.open();
     } catch (err) {
-      if (err instanceof Error && /reservation expired/i.test(err.message)) {
+      if (err instanceof Error && /reservation expired|cart or delivery details changed/i.test(err.message)) {
         clearCheckoutKey();
       }
       setError(

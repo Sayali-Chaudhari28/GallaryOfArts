@@ -12,19 +12,33 @@ const globalForMongo = globalThis as typeof globalThis & {
   mongoClientPromise?: Promise<MongoClient>;
 };
 
-const clientPromise =
-  globalForMongo.mongoClientPromise ??
-  new MongoClient(uri).connect();
+function getClientPromise(): Promise<MongoClient> {
+  if (globalForMongo.mongoClientPromise) {
+    return globalForMongo.mongoClientPromise;
+  }
 
-if (process.env.NODE_ENV !== "production") {
+  const client = new MongoClient(uri);
+  let clientPromise: Promise<MongoClient>;
+  clientPromise = client.connect().catch(async (error: unknown) => {
+    if (globalForMongo.mongoClientPromise === clientPromise) {
+      delete globalForMongo.mongoClientPromise;
+    }
+    try {
+      await client.close();
+    } catch (closeError) {
+      console.error("Could not close MongoDB client after a connection failure:", closeError);
+    }
+    throw error;
+  });
   globalForMongo.mongoClientPromise = clientPromise;
+  return clientPromise;
 }
 
 export async function getDb(): Promise<Db> {
-  const client = await clientPromise;
+  const client = await getClientPromise();
   return client.db(dbName);
 }
 
 export async function getMongoClient(): Promise<MongoClient> {
-  return clientPromise;
+  return getClientPromise();
 }
