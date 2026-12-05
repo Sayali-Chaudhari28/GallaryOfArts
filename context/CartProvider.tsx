@@ -367,8 +367,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         commitItems([]);
         setProducts({});
         const ownerId = userIdRef.current;
-        if (ownerId) writeStorage(accountCartKey(ownerId), []);
-        else writeStorage(KEY, { ownerId: null, items: [] });
+        if (ownerId) {
+          writeStorage(accountCartKey(ownerId), []);
+          window.localStorage.removeItem(KEY);
+        } else {
+          writeStorage(KEY, { ownerId: null, items: [] });
+        }
       },
       syncCartOwner,
       count: items.reduce((sum, item) => sum + item.quantity, 0),
