@@ -50,14 +50,32 @@ function responseData(value: Record<string, unknown>) {
   return isRecord(outer.data) ? outer.data : outer;
 }
 
+function formatShiprocketOrderDate(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((value) => value.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}`;
+}
+
 export async function POST(_request: Request, context: RouteContext) {
+  let orderId: string | undefined;
+  let bookingStep = "authorize";
   try {
     const owner = await requireOwner();
     if (!owner) return NextResponse.json({ message: "Owner access required." }, { status: 403 });
     if (!isShiprocketEnabled()) return NextResponse.json({ message: "Shiprocket shipment booking is not enabled." }, { status: 409 });
 
     const { id } = await context.params;
+    orderId = id;
     if (!ObjectId.isValid(id)) return NextResponse.json({ message: "Invalid order ID." }, { status: 400 });
+    bookingStep = "load_order";
     const config = requireShiprocketConfiguration();
     const db = await getDb();
     const orders = db.collection<OrderForShipment>("orders");
@@ -73,6 +91,7 @@ export async function POST(_request: Request, context: RouteContext) {
 
     if (!order.shiprocketShipmentId) {
       const bookingStartedAt = new Date();
+      bookingStep = "claim_booking";
       const claimed = await orders.updateOne(
         {
           _id: order._id,
@@ -85,6 +104,11 @@ export async function POST(_request: Request, context: RouteContext) {
       if (claimed.matchedCount !== 1) {
         order = await orders.findOne({ _id: order._id });
         if (!order?.shiprocketShipmentId) {
+          console.warn("Shiprocket booking blocked by an existing booking marker", {
+            orderId,
+            bookingStartedAt: order?.shiprocketBookingStartedAt?.toISOString(),
+            hasShipmentId: false,
+          });
           return NextResponse.json(
             { message: "Shipment creation is already in progress or needs reconciliation in Shiprocket. Check the Shiprocket dashboard before retrying." },
             { status: 409 },
@@ -93,11 +117,12 @@ export async function POST(_request: Request, context: RouteContext) {
       } else {
         try {
           const [billingCustomerName, ...lastName] = order.customer.name.trim().split(/\s+/);
+          bookingStep = "create_order";
           const created = await shiprocketRequest("/orders/create/adhoc", {
             method: "POST",
             body: JSON.stringify({
               order_id: order._id.toString(),
-              order_date: order.createdAt.toISOString(),
+              order_date: formatShiprocketOrderDate(order.createdAt),
               pickup_location: config.pickupLocation,
               billing_customer_name: billingCustomerName || order.customer.name,
               billing_last_name: lastName.join(" "),
@@ -129,13 +154,37 @@ export async function POST(_request: Request, context: RouteContext) {
               height: order.shippingParcel.height,
               weight: order.shippingParcel.weight,
             }),
-          });
-          const createdOrderId = created.order_id;
-          const shipmentId = created.shipment_id;
-          const numericShipmentId = Number(shipmentId);
+          }, { orderId });
+          const createdData = responseData(created);
+          const createdOrderId = createdData.order_id ?? created.order_id;
+          const shiprocketOrderId = typeof createdOrderId === "string" || typeof createdOrderId === "number"
+            ? String(createdOrderId)
+            : "";
+          const shipmentId = createdData.shipment_id ?? created.shipment_id;
+          const numericShipmentId = typeof shipmentId === "number" || (typeof shipmentId === "string" && shipmentId.trim())
+            ? Number(shipmentId)
+            : Number.NaN;
           if (!Number.isSafeInteger(numericShipmentId) || numericShipmentId < 1) {
-            throw new Error("Shiprocket created the order but did not return a valid shipment ID.");
+            if (shiprocketOrderId) {
+              bookingStep = "save_provider_order_id";
+              const savedOrderId = await orders.updateOne(
+                {
+                  _id: order._id,
+                  shiprocketBookingStartedAt: bookingStartedAt,
+                  shiprocketShipmentId: { $exists: false },
+                },
+                { $set: { shiprocketOrderId, updatedAt: new Date() } },
+              );
+              if (savedOrderId.matchedCount !== 1) {
+                throw new Error("Shiprocket created an order, but its ID could not be saved. Reconcile this order in Shiprocket before retrying.");
+              }
+            }
+            const responseFields = Object.keys(createdData).slice(0, 12).join(", ") || "none";
+            throw new Error(
+              `Shiprocket did not return a valid shipment ID${shiprocketOrderId ? ` for order ${shiprocketOrderId}` : ""} (response fields: ${responseFields}). The booking outcome is unconfirmed; reconcile this order in Shiprocket before retrying.`,
+            );
           }
+          bookingStep = "save_shipment_ids";
           const update = await orders.updateOne(
             {
               _id: order._id,
@@ -145,7 +194,7 @@ export async function POST(_request: Request, context: RouteContext) {
             },
             {
               $set: {
-                shiprocketOrderId: createdOrderId === undefined ? "" : String(createdOrderId),
+                shiprocketOrderId,
                 shiprocketShipmentId: String(numericShipmentId),
                 updatedAt: new Date(),
               },
@@ -156,7 +205,7 @@ export async function POST(_request: Request, context: RouteContext) {
             throw new Error("Shiprocket created a shipment, but it could not be saved to the order. Reconcile this shipment in the Shiprocket dashboard before retrying.");
           }
           order.shiprocketShipmentId = String(numericShipmentId);
-          order.shiprocketOrderId = createdOrderId === undefined ? "" : String(createdOrderId);
+          order.shiprocketOrderId = shiprocketOrderId;
           order.shiprocketBookingStartedAt = undefined;
         } catch (error) {
           if (error instanceof ShiprocketRequestError && error.status >= 400 && error.status < 500) {
@@ -171,19 +220,21 @@ export async function POST(_request: Request, context: RouteContext) {
     }
 
     if (!order.shiprocketAwb) {
+      bookingStep = "assign_awb";
       const assigned = await shiprocketRequest("/courier/assign/awb", {
         method: "POST",
         body: JSON.stringify({
           shipment_id: order.shiprocketShipmentId,
           courier_id: order.shippingCourierId,
         }),
-      });
+      }, { orderId });
       const assignedData = responseData(assigned);
       if (typeof assignedData.awb_code !== "string" || !assignedData.awb_code.trim()) {
         throw new Error("Shiprocket accepted the courier assignment but has not returned an AWB yet. Contact Shiprocket support before retrying to avoid duplicate assignment.");
       }
       order.shiprocketAwb = assignedData.awb_code;
       if (typeof assignedData.courier_name === "string") order.shippingCourierName = assignedData.courier_name;
+      bookingStep = "save_awb";
       await orders.updateOne(
         { _id: order._id },
         { $set: { shiprocketAwb: order.shiprocketAwb, shippingCourierName: order.shippingCourierName, updatedAt: new Date() } },
@@ -191,6 +242,7 @@ export async function POST(_request: Request, context: RouteContext) {
     }
 
     if (!order.shiprocketPickupRequestedAt) {
+      bookingStep = "request_pickup";
       const shipmentId = Number(order.shiprocketShipmentId);
       if (!Number.isSafeInteger(shipmentId) || shipmentId < 1) {
         throw new Error("The saved Shiprocket shipment ID is invalid.");
@@ -198,11 +250,12 @@ export async function POST(_request: Request, context: RouteContext) {
       const pickup = await shiprocketRequest("/courier/generate/pickup", {
         method: "POST",
         body: JSON.stringify({ shipment_id: [shipmentId] }),
-      });
+      }, { orderId });
       if (Number(pickup.pickup_status) !== 1) {
         throw new Error("The AWB is assigned, but Shiprocket did not confirm the pickup request. Retry booking to request pickup.");
       }
       const requestedAt = new Date();
+      bookingStep = "save_pickup_request";
       await orders.updateOne(
         { _id: order._id },
         { $set: { shiprocketPickupRequestedAt: requestedAt, updatedAt: requestedAt } },
@@ -210,6 +263,13 @@ export async function POST(_request: Request, context: RouteContext) {
       order.shiprocketPickupRequestedAt = requestedAt;
     }
 
+    console.info("Shiprocket order booking completed", {
+      orderId,
+      shiprocketOrderId: order.shiprocketOrderId,
+      shipmentId: order.shiprocketShipmentId,
+      awbPresent: Boolean(order.shiprocketAwb),
+      pickupRequested: true,
+    });
     return NextResponse.json({
       ok: true,
       awb: order.shiprocketAwb,
@@ -217,7 +277,18 @@ export async function POST(_request: Request, context: RouteContext) {
       pickupRequested: true,
     });
   } catch (error) {
-    console.error("Shiprocket order booking failed:", error);
+    console.error("Shiprocket order booking failed", {
+      orderId,
+      step: bookingStep,
+      errorType: error instanceof Error ? error.name : "UnknownError",
+      ...(error instanceof ShiprocketRequestError
+        ? {
+            shiprocketStatus: error.status,
+            responseFields: error.responseFields,
+            errorFields: error.errorFields,
+          }
+        : {}),
+    });
     return NextResponse.json(
       { message: error instanceof Error ? error.message : "Could not book this Shiprocket shipment." },
       { status: 502 },

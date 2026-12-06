@@ -18,7 +18,12 @@ export class ShippingInputError extends Error {}
 export class ProductPackageDetailsError extends ShippingInputError {}
 
 export class ShiprocketRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly responseFields: string[] = [],
+    readonly errorFields: string[] = [],
+  ) {
     super(message);
   }
 }
@@ -83,18 +88,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function responseData(value: Record<string, unknown>) {
+  const outer = isRecord(value.response) ? value.response : value;
+  return isRecord(outer.data) ? outer.data : outer;
+}
+
+function responseMetadata(value: Record<string, unknown>) {
+  const data = responseData(value);
+  const providerOrderId = data.order_id ?? value.order_id;
+  const shipmentId = data.shipment_id ?? value.shipment_id;
+  return {
+    responseFields: Object.keys(value).slice(0, 12),
+    errorFields: isRecord(value.errors) ? Object.keys(value.errors).slice(0, 12) : [],
+    ...(typeof value.status_code === "number" || typeof value.status_code === "string"
+      ? { providerStatus: value.status_code }
+      : {}),
+    ...(typeof providerOrderId === "string" || typeof providerOrderId === "number"
+      ? { providerOrderId: String(providerOrderId) }
+      : {}),
+    ...(typeof shipmentId === "string" || typeof shipmentId === "number"
+      ? { shipmentId: String(shipmentId) }
+      : {}),
+    awbPresent: typeof data.awb_code === "string" && Boolean(data.awb_code.trim()),
+  };
+}
+
 async function responseJson(response: Response): Promise<Record<string, unknown>> {
   const body: unknown = await response.json().catch(() => null);
   if (!isRecord(body)) throw new Error("Shiprocket returned an invalid response.");
-  if (!response.ok) {
+  const providerStatus = Number(body.status_code);
+  const errorFields = isRecord(body.errors) ? Object.keys(body.errors) : [];
+  const providerRejected = Number.isInteger(providerStatus) && providerStatus >= 400;
+  if (!response.ok || providerRejected || errorFields.length > 0) {
     const message = typeof body.message === "string" ? body.message.slice(0, 240) : "Request failed.";
-    throw new ShiprocketRequestError(`Shiprocket request failed: ${message}`, response.status);
+    throw new ShiprocketRequestError(
+      `Shiprocket request failed: ${message}`,
+      response.ok ? (providerRejected ? providerStatus : 422) : response.status,
+      Object.keys(body).slice(0, 12),
+      errorFields.slice(0, 12),
+    );
   }
   return body;
 }
 
 async function requestAccessToken() {
   const { email, password } = requireShiprocketConfiguration();
+  const startedAt = Date.now();
   try {
     const response = await fetch(`${API_BASE}/auth/login`, {
       method: "POST",
@@ -104,6 +143,13 @@ async function requestAccessToken() {
       signal: AbortSignal.timeout(15_000),
     });
     const result = await responseJson(response);
+    console.info("Shiprocket API call completed", {
+      method: "POST",
+      endpoint: "/auth/login",
+      httpStatus: response.status,
+      durationMs: Date.now() - startedAt,
+      ...responseMetadata(result),
+    });
     if (typeof result.token !== "string" || !result.token) {
       throw new Error("Shiprocket did not return an authentication token.");
     }
@@ -111,6 +157,19 @@ async function requestAccessToken() {
     authRetryAt = 0;
     return result.token;
   } catch (cause) {
+    console.error("Shiprocket API call failed", {
+      method: "POST",
+      endpoint: "/auth/login",
+      durationMs: Date.now() - startedAt,
+      errorType: cause instanceof Error ? cause.name : "UnknownError",
+      ...(cause instanceof ShiprocketRequestError
+        ? {
+            httpStatus: cause.status,
+            responseFields: cause.responseFields,
+            errorFields: cause.errorFields,
+          }
+        : {}),
+    });
     const credentialRejected = cause instanceof ShiprocketRequestError
       && cause.status >= 400
       && cause.status < 500;
@@ -133,19 +192,53 @@ async function getAccessToken() {
   }
 }
 
-export async function shiprocketRequest(path: string, init: RequestInit = {}) {
+export async function shiprocketRequest(
+  path: string,
+  init: RequestInit = {},
+  context?: { orderId: string },
+) {
   const token = await getAccessToken();
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-    cache: "no-store",
-    signal: init.signal ?? AbortSignal.timeout(15_000),
-  });
-  return responseJson(response);
+  const method = (init.method || "GET").toUpperCase();
+  const endpoint = path.split("?")[0];
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+      cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(15_000),
+    });
+    const result = await responseJson(response);
+    console.info("Shiprocket API call completed", {
+      method,
+      endpoint,
+      httpStatus: response.status,
+      durationMs: Date.now() - startedAt,
+      ...context,
+      ...responseMetadata(result),
+    });
+    return result;
+  } catch (error) {
+    console.error("Shiprocket API call failed", {
+      method,
+      endpoint,
+      durationMs: Date.now() - startedAt,
+      ...context,
+      errorType: error instanceof Error ? error.name : "UnknownError",
+      ...(error instanceof ShiprocketRequestError
+        ? {
+            httpStatus: error.status,
+            responseFields: error.responseFields,
+            errorFields: error.errorFields,
+          }
+        : {}),
+    });
+    throw error;
+  }
 }
 
 export function packProducts(
