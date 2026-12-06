@@ -57,7 +57,6 @@ export type ShippingQuote = {
   courierId: number;
   courierName: string;
   amount: number;
-  estimatedDelivery: string;
   expiresAt: number;
 };
 
@@ -281,7 +280,11 @@ export function packProducts(
   };
 }
 
-export async function getCourierRates(pincode: string, parcel: Parcel): Promise<CourierRate[]> {
+export async function getCourierRates(
+  pincode: string,
+  parcel: Parcel,
+  context?: { orderId: string },
+): Promise<CourierRate[]> {
   const { pickupPostcode } = requireShiprocketConfiguration();
   const query = new URLSearchParams({
     pickup_postcode: pickupPostcode,
@@ -292,7 +295,7 @@ export async function getCourierRates(pincode: string, parcel: Parcel): Promise<
     breadth: String(parcel.breadth),
     height: String(parcel.height),
   });
-  const response = await shiprocketRequest(`/courier/serviceability/?${query}`);
+  const response = await shiprocketRequest(`/courier/serviceability/?${query}`, {}, context);
   const data = isRecord(response.data) ? response.data : {};
   const rawCouriers = data.available_courier_companies;
   if (!Array.isArray(rawCouriers)) {
@@ -321,7 +324,22 @@ export async function getCourierRates(pincode: string, parcel: Parcel): Promise<
     }];
   });
   if (rates.length === 0) throw new ShippingInputError("No Shiprocket couriers can deliver this parcel to the entered PIN code.");
-  return rates.sort((first, second) => first.amount - second.amount);
+  const sortedRates = rates.sort((first, second) => first.amount - second.amount);
+  console.info("Shiprocket courier rates sorted by price", {
+    ...(context ? { orderId: context.orderId } : {}),
+    availableCourierCount: sortedRates.length,
+    lowestRate: {
+      courierId: sortedRates[0].courierId,
+      courierName: sortedRates[0].courierName,
+      amount: sortedRates[0].amount,
+    },
+    nextLowestRates: sortedRates.slice(1, 5).map(({ courierId, courierName, amount }) => ({
+      courierId,
+      courierName,
+      amount,
+    })),
+  });
+  return sortedRates;
 }
 
 function getQuoteSecret() {
@@ -360,7 +378,6 @@ export function readShippingQuote(token: unknown): ShippingQuote | null {
       !Number.isSafeInteger(parsed.courierId) ||
       typeof parsed.courierName !== "string" ||
       typeof parsed.amount !== "number" ||
-      typeof parsed.estimatedDelivery !== "string" ||
       typeof parsed.expiresAt !== "number"
     ) return null;
     return parsed as ShippingQuote;

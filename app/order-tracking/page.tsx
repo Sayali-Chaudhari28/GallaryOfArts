@@ -75,7 +75,7 @@ export default async function GuestOrderTrackingPage({
               <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
                 {order.shippingCourierName && <div><dt className="text-muted">Courier</dt><dd className="mt-1">{order.shippingCourierName}</dd></div>}
                 {order.shiprocketAwb && <div><dt className="text-muted">Tracking number (AWB)</dt><dd className="mt-1 break-all font-semibold">{order.shiprocketAwb}</dd></div>}
-                {order.shippingEstimatedDelivery && <div><dt className="text-muted">Estimated delivery</dt><dd className="mt-1">{order.shippingEstimatedDelivery}</dd></div>}
+                {order.shiprocketAwb && order.shippingEstimatedDelivery && <div><dt className="text-muted">Estimated delivery</dt><dd className="mt-1">{order.shippingEstimatedDelivery}</dd></div>}
               </dl>
             </div>
           )}

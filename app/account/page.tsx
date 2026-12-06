@@ -420,7 +420,7 @@ export default async function AccountPage() {
                         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink">
                           {order.shippingCourierName && <span>Courier: {order.shippingCourierName}</span>}
                           {order.shiprocketAwb && <span>AWB: <span className="font-semibold">{order.shiprocketAwb}</span></span>}
-                          {order.shippingEstimatedDelivery && <span>Estimated delivery: {order.shippingEstimatedDelivery}</span>}
+                          {order.shiprocketAwb && order.shippingEstimatedDelivery && <span>Estimated delivery: {order.shippingEstimatedDelivery}</span>}
                         </div>
                         {order.deliveryTrackingStatus && <p className="mt-2 text-sm font-medium text-primary">{order.deliveryTrackingStatus}</p>}
                       </div>

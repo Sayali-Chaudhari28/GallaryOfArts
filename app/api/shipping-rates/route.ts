@@ -68,7 +68,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       enabled: true,
       rates: [{
-        ...lowestRate,
+        courierId: lowestRate.courierId,
+        courierName: lowestRate.courierName,
+        amount: lowestRate.amount,
         quote: createShippingQuote({
           userId: ownerKey,
           pincode,
@@ -77,7 +79,6 @@ export async function POST(request: Request) {
           courierId: lowestRate.courierId,
           courierName: lowestRate.courierName,
           amount: lowestRate.amount,
-          estimatedDelivery: lowestRate.estimatedDelivery,
         }),
       }],
     });

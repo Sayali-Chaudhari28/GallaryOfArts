@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { requireOwner } from "@/lib/permissions";
 import {
+  getCourierRates,
   isShiprocketEnabled,
   requireShiprocketConfiguration,
   shiprocketRequest,
@@ -34,6 +35,7 @@ type OrderForShipment = {
   shippingCourierId?: number;
   shippingCourierName?: string;
   shippingParcel?: { weight: number; length: number; breadth: number; height: number };
+  shippingEstimatedDelivery?: string;
   shiprocketOrderId?: string;
   shiprocketShipmentId?: string;
   shiprocketAwb?: string;
@@ -87,6 +89,25 @@ export async function POST(_request: Request, context: RouteContext) {
     if (order.status === "cancelled") return NextResponse.json({ message: "Cancelled orders cannot be booked for delivery." }, { status: 409 });
     if (order.shippingProvider !== "shiprocket" || !order.shippingCourierId || !order.shippingParcel) {
       return NextResponse.json({ message: "This order does not have a Shiprocket courier and parcel selection." }, { status: 409 });
+    }
+
+    if (!order.shiprocketPickupRequestedAt && order.shippingEstimatedDelivery) {
+      const estimateCleared = await orders.updateOne(
+        {
+          _id: order._id,
+          $or: [
+            { shiprocketPickupRequestedAt: { $exists: false } },
+            { shiprocketPickupRequestedAt: null },
+          ],
+        },
+        { $unset: { shippingEstimatedDelivery: "" }, $set: { updatedAt: new Date() } },
+      );
+      if (estimateCleared.matchedCount === 1) {
+        order.shippingEstimatedDelivery = undefined;
+      } else {
+        order = await orders.findOne({ _id: order._id });
+        if (!order) throw new Error("The order disappeared while refreshing its delivery estimate.");
+      }
     }
 
     if (!order.shiprocketShipmentId) {
@@ -219,6 +240,28 @@ export async function POST(_request: Request, context: RouteContext) {
       }
     }
 
+    let readyToShipEstimatedDelivery: string | undefined;
+    if (!order.shiprocketPickupRequestedAt) {
+      try {
+        const rates = await getCourierRates(order.customer.pincode, order.shippingParcel, { orderId });
+        readyToShipEstimatedDelivery = rates
+          .find((rate) => rate.courierId === order.shippingCourierId)
+          ?.estimatedDelivery.trim() || undefined;
+        if (!readyToShipEstimatedDelivery) {
+          console.warn("Shiprocket returned no ready-to-ship estimate for the selected courier", {
+            orderId,
+            courierId: order.shippingCourierId,
+          });
+        }
+      } catch (error) {
+        console.warn("Could not refresh the ready-to-ship delivery estimate", {
+          orderId,
+          courierId: order.shippingCourierId,
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }
+
     if (!order.shiprocketAwb) {
       bookingStep = "assign_awb";
       const assigned = await shiprocketRequest("/courier/assign/awb", {
@@ -239,6 +282,17 @@ export async function POST(_request: Request, context: RouteContext) {
         { _id: order._id },
         { $set: { shiprocketAwb: order.shiprocketAwb, shippingCourierName: order.shippingCourierName, updatedAt: new Date() } },
       );
+    }
+
+    if (order.shiprocketAwb && readyToShipEstimatedDelivery) {
+      const estimateSaved = await orders.updateOne(
+        { _id: order._id, shiprocketAwb: order.shiprocketAwb },
+        { $set: { shippingEstimatedDelivery: readyToShipEstimatedDelivery, updatedAt: new Date() } },
+      );
+      if (estimateSaved.matchedCount !== 1) {
+        throw new Error("The shipment was booked, but its delivery estimate could not be saved.");
+      }
+      order.shippingEstimatedDelivery = readyToShipEstimatedDelivery;
     }
 
     if (!order.shiprocketPickupRequestedAt) {

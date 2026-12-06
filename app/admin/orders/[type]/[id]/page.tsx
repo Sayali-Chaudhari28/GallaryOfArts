@@ -110,7 +110,7 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                 {order.shippingProvider === "shiprocket" && <Field label="Courier" value={order.shippingCourierName} />}
                 {order.shippingProvider === "shiprocket" && <Field label="Shiprocket AWB" value={order.shiprocketAwb} />}
                 {order.shippingProvider === "shiprocket" && <Field label="Courier status" value={order.deliveryTrackingStatus} />}
-                {order.shippingProvider === "shiprocket" && <Field label="Estimated delivery" value={order.shippingEstimatedDelivery} />}
+                {order.shippingProvider === "shiprocket" && order.shiprocketAwb && <Field label="Estimated delivery" value={order.shippingEstimatedDelivery} />}
                 <Field label="Delivery date" value={order.deliveryDate} />
                 <Field label="Delivery address" value={order.deliveryAddress || fullAddress} />
                 <OptionalText label="Customer notes" value={customer.notes} />

@@ -82,7 +82,6 @@ function getCheckoutFingerprint(
     courierId: quote.courierId,
     courierName: quote.courierName,
     amount: quote.amount,
-    estimatedDelivery: quote.estimatedDelivery,
   } : null;
   return createHash("sha256")
     .update(JSON.stringify({ ownerKey, customer, items: canonicalItems, shipping }))
@@ -149,7 +148,6 @@ function makeOrder(
       shippingProvider: "shiprocket" as const,
       shippingCourierId: liveShipping.courierId,
       shippingCourierName: liveShipping.courierName,
-      shippingEstimatedDelivery: liveShipping.estimatedDelivery,
       shippingParcel: liveShipping.parcel,
     } : {}),
     createdAt: now, updatedAt: now,

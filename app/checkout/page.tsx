@@ -15,7 +15,6 @@ type LiveRate = {
   courierId: number;
   courierName: string;
   amount: number;
-  estimatedDelivery: string;
   quote: string;
 };
 
@@ -77,7 +76,7 @@ const CHECKOUT_KEY_STORAGE = "gallery-checkout-idempotency";
 async function hashCheckoutContext(context: {
   customer: CheckoutDetails;
   items: Array<{ productId: string; quantity: number }>;
-  shipping: { mode: "live"; pincode: string; courierId: number; courierName: string; amount: number; estimatedDelivery: string }
+  shipping: { mode: "live"; pincode: string; courierId: number; courierName: string; amount: number }
     | { mode: "legacy"; amount: number | null };
 }) {
   const digest = await crypto.subtle.digest(
@@ -385,7 +384,6 @@ export default function CheckoutPage() {
             courierId: selectedShippingRate.courierId,
             courierName: selectedShippingRate.courierName,
             amount: selectedShippingRate.amount,
-            estimatedDelivery: selectedShippingRate.estimatedDelivery,
           }
           : { mode: "legacy", amount: shipping },
       });
@@ -744,8 +742,10 @@ export default function CheckoutPage() {
                   {selectedShippingRate && (
                     <p className="rounded-xl border border-gallery-border bg-soft-cream px-3 py-3 text-sm text-ink">
                       {selectedShippingRate.courierName} · {formatPrice(selectedShippingRate.amount)}
-                      {selectedShippingRate.estimatedDelivery ? ` · ${selectedShippingRate.estimatedDelivery}` : ""}
                     </p>
+                  )}
+                  {selectedShippingRate && (
+                    <p className="text-xs text-muted">We'll share a delivery estimate once your order is ready to ship.</p>
                   )}
                 </div>
               )}
