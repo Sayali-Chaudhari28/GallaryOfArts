@@ -52,6 +52,51 @@ function responseData(value: Record<string, unknown>) {
   return isRecord(outer.data) ? outer.data : outer;
 }
 
+function redactProviderResponse(value: unknown, customer: OrderForShipment["customer"], key = "", depth = 0): unknown {
+  if (/(address|customer|email|phone|mobile|name|pincode|postcode|token|password|secret)/i.test(key)) {
+    return "[REDACTED]";
+  }
+  if (depth >= 5) return "[TRUNCATED]";
+  if (typeof value === "string") {
+    const isShipmentIdentifier = /^(order_id|shipment_id|awb_code)$/i.test(key);
+    const sensitiveValues = [
+      customer.name,
+      customer.phone,
+      customer.email,
+      customer.address,
+      customer.city,
+      customer.state,
+      customer.pincode,
+    ].filter((entry) => entry.trim().length >= 3);
+    let safeValue = value
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]");
+    if (!isShipmentIdentifier) {
+      safeValue = safeValue.replace(/\+?\d[\d\s().-]{8,}\d/g, "[REDACTED_NUMBER]");
+    }
+    for (const sensitiveValue of sensitiveValues) {
+      const escaped = sensitiveValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      safeValue = safeValue.replace(new RegExp(escaped, "gi"), "[REDACTED]");
+    }
+    return safeValue.slice(0, 1000);
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((entry) => redactProviderResponse(entry, customer, key, depth + 1));
+  }
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).slice(0, 40).map(([childKey, childValue]) => [
+        childKey,
+        redactProviderResponse(childValue, customer, childKey, depth + 1),
+      ]),
+    );
+  }
+  return value;
+}
+
+function roundCurrency(amount: number) {
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
 function formatShiprocketOrderDate(date: Date) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
@@ -146,30 +191,30 @@ export async function POST(_request: Request, context: RouteContext) {
               order_date: formatShiprocketOrderDate(order.createdAt),
               pickup_location: config.pickupLocation,
               billing_customer_name: billingCustomerName || order.customer.name,
-              billing_last_name: lastName.join(" "),
+              billing_last_name: lastName.join(" ") || ".",
               billing_address: order.customer.address,
               billing_city: order.customer.city,
               billing_pincode: order.customer.pincode,
               billing_state: order.customer.state,
               billing_country: "India",
               billing_email: order.customer.email,
-              billing_phone: order.customer.phone.replace(/\D/g, ""),
+              billing_phone: order.customer.phone.replace(/\D/g, "").slice(-10),
               shipping_is_billing: true,
               order_items: order.items.map((item) => ({
                 name: item.name,
                 sku: item.productId,
                 units: item.quantity,
-                selling_price: String(item.price),
+                selling_price: roundCurrency(item.price).toFixed(2),
                 discount: "",
                 tax: "",
                 hsn: "",
               })),
               payment_method: "Prepaid",
-              shipping_charges: order.shipping,
+              shipping_charges: roundCurrency(order.shipping),
               giftwrap_charges: 0,
               transaction_charges: 0,
               total_discount: 0,
-              sub_total: order.subtotal,
+              sub_total: roundCurrency(order.subtotal),
               length: order.shippingParcel.length,
               breadth: order.shippingParcel.breadth,
               height: order.shippingParcel.height,
@@ -201,8 +246,15 @@ export async function POST(_request: Request, context: RouteContext) {
               }
             }
             const responseFields = Object.keys(createdData).slice(0, 12).join(", ") || "none";
+            const providerMessage = typeof created.message === "string" ? created.message : "";
+            const safeProviderMessage = redactProviderResponse(providerMessage, order.customer, "message");
+            console.error("Shiprocket create order response did not include a shipment ID", {
+              orderId,
+              message: safeProviderMessage,
+              data: redactProviderResponse(created.data, order.customer, "data") ?? "[missing]",
+            });
             throw new Error(
-              `Shiprocket did not return a valid shipment ID${shiprocketOrderId ? ` for order ${shiprocketOrderId}` : ""} (response fields: ${responseFields}). The booking outcome is unconfirmed; reconcile this order in Shiprocket before retrying.`,
+              `Shiprocket did not return a valid shipment ID${shiprocketOrderId ? ` for order ${shiprocketOrderId}` : ""} (response fields: ${responseFields})${safeProviderMessage ? `; Shiprocket message: ${safeProviderMessage}` : ""}. The booking outcome is unconfirmed; reconcile this order in Shiprocket before retrying.`,
             );
           }
           bookingStep = "save_shipment_ids";

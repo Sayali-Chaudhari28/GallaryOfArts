@@ -93,12 +93,22 @@ function responseData(value: Record<string, unknown>) {
 }
 
 function responseMetadata(value: Record<string, unknown>) {
+  const outer = isRecord(value.response) ? value.response : value;
+  const rawData = outer.data;
+  const nestedData = isRecord(rawData) ? rawData.data : undefined;
   const data = responseData(value);
   const providerOrderId = data.order_id ?? value.order_id;
   const shipmentId = data.shipment_id ?? value.shipment_id;
   return {
     responseFields: Object.keys(value).slice(0, 12),
     errorFields: isRecord(value.errors) ? Object.keys(value.errors).slice(0, 12) : [],
+    dataType: rawData === null ? "null" : Array.isArray(rawData) ? "array" : rawData === undefined ? "missing" : typeof rawData,
+    ...(Array.isArray(rawData) ? { dataLength: rawData.length } : {}),
+    dataFields: isRecord(rawData) ? Object.keys(rawData).slice(0, 12) : [],
+    ...(isRecord(nestedData)
+      ? { nestedDataFields: Object.keys(nestedData).slice(0, 12) }
+      : {}),
+    messagePresent: typeof value.message === "string" && Boolean(value.message.trim()),
     ...(typeof value.status_code === "number" || typeof value.status_code === "string"
       ? { providerStatus: value.status_code }
       : {}),
@@ -115,11 +125,18 @@ function responseMetadata(value: Record<string, unknown>) {
 async function responseJson(response: Response): Promise<Record<string, unknown>> {
   const body: unknown = await response.json().catch(() => null);
   if (!isRecord(body)) throw new Error("Shiprocket returned an invalid response.");
-  const providerStatus = Number(body.status_code);
-  const errorFields = isRecord(body.errors) ? Object.keys(body.errors) : [];
+  const data = isRecord(body.data) ? body.data : {};
+  const providerStatus = Number(body.status_code ?? data.status_code);
+  const responseErrors = isRecord(body.errors) ? body.errors : isRecord(data.errors) ? data.errors : {};
+  const errorFields = Object.keys(responseErrors);
   const providerRejected = Number.isInteger(providerStatus) && providerStatus >= 400;
   if (!response.ok || providerRejected || errorFields.length > 0) {
-    const message = typeof body.message === "string" ? body.message.slice(0, 240) : "Request failed.";
+    const rawMessage = typeof body.message === "string"
+      ? body.message
+      : typeof data.message === "string"
+        ? data.message
+        : "Request failed.";
+    const message = rawMessage.slice(0, 240);
     throw new ShiprocketRequestError(
       `Shiprocket request failed: ${message}`,
       response.ok ? (providerRejected ? providerStatus : 422) : response.status,
