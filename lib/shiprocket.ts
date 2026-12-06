@@ -88,8 +88,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function responseData(value: Record<string, unknown>) {
-  const outer = isRecord(value.response) ? value.response : value;
-  return isRecord(outer.data) ? outer.data : outer;
+  let current = isRecord(value.response) ? value.response : value;
+  const resolved = { ...current };
+  for (let depth = 0; depth < 4 && isRecord(current.data); depth += 1) {
+    current = current.data;
+    Object.assign(resolved, current);
+  }
+  return resolved;
 }
 
 function responseMetadata(value: Record<string, unknown>) {
@@ -99,24 +104,39 @@ function responseMetadata(value: Record<string, unknown>) {
   const data = responseData(value);
   const providerOrderId = data.order_id ?? value.order_id;
   const shipmentId = data.shipment_id ?? value.shipment_id;
+  const providerStatus = data.status_code ?? value.status_code;
+  const errorFields = isRecord(value.errors)
+    ? Object.keys(value.errors)
+    : isRecord(data.errors) ? Object.keys(data.errors) : [];
   return {
     responseFields: Object.keys(value).slice(0, 12),
-    errorFields: isRecord(value.errors) ? Object.keys(value.errors).slice(0, 12) : [],
+    errorFields: errorFields.slice(0, 12),
     dataType: rawData === null ? "null" : Array.isArray(rawData) ? "array" : rawData === undefined ? "missing" : typeof rawData,
     ...(Array.isArray(rawData) ? { dataLength: rawData.length } : {}),
     dataFields: isRecord(rawData) ? Object.keys(rawData).slice(0, 12) : [],
+    nestedDataType: nestedData === null ? "null" : Array.isArray(nestedData) ? "array" : nestedData === undefined ? "missing" : typeof nestedData,
     ...(isRecord(nestedData)
       ? { nestedDataFields: Object.keys(nestedData).slice(0, 12) }
       : {}),
-    messagePresent: typeof value.message === "string" && Boolean(value.message.trim()),
-    ...(typeof value.status_code === "number" || typeof value.status_code === "string"
-      ? { providerStatus: value.status_code }
+    resolvedDataFields: Object.keys(data).slice(0, 12),
+    messagePresent: [value.message, data.message].some(
+      (message) => typeof message === "string" && Boolean(message.trim()),
+    ),
+    ...(typeof providerStatus === "number" || typeof providerStatus === "string"
+      ? { providerStatus }
       : {}),
     ...(typeof providerOrderId === "string" || typeof providerOrderId === "number"
       ? { providerOrderId: String(providerOrderId) }
       : {}),
     ...(typeof shipmentId === "string" || typeof shipmentId === "number"
       ? { shipmentId: String(shipmentId) }
+      : {}),
+    ...(typeof data.courier_company_id === "number" || typeof data.courier_company_id === "string"
+      ? { courierId: data.courier_company_id }
+      : {}),
+    ...(typeof data.courier_name === "string" ? { courierName: data.courier_name } : {}),
+    ...(typeof data.pickup_status === "number" || typeof data.pickup_status === "string"
+      ? { pickupStatus: data.pickup_status }
       : {}),
     awbPresent: typeof data.awb_code === "string" && Boolean(data.awb_code.trim()),
   };
@@ -125,7 +145,7 @@ function responseMetadata(value: Record<string, unknown>) {
 async function responseJson(response: Response): Promise<Record<string, unknown>> {
   const body: unknown = await response.json().catch(() => null);
   if (!isRecord(body)) throw new Error("Shiprocket returned an invalid response.");
-  const data = isRecord(body.data) ? body.data : {};
+  const data = responseData(body);
   const providerStatus = Number(body.status_code ?? data.status_code);
   const responseErrors = isRecord(body.errors) ? body.errors : isRecord(data.errors) ? data.errors : {};
   const errorFields = Object.keys(responseErrors);
